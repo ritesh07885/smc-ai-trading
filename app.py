@@ -59,7 +59,7 @@ if "active_bundle" not in st.session_state:
         analyze_smc(init_df, swing_lookback=3, htf_df=init_htf, symbol="NIFTY 50", timeframe="5m"),
     )
 
-# 2. Sidebar Settings + Search & Suggestions
+# 2. Sidebar Settings + Search & Suggestions + Risk Calculator Inputs
 with st.sidebar:
     st.header("Stock / Pair Search")
     search_q = st.text_input(
@@ -96,6 +96,17 @@ with st.sidebar:
     use_mtf = st.checkbox("Multi-Timeframe (MTF) Bias Filter", value=True)
     swing_len = st.slider("Swing Lookback Candles", min_value=2, max_value=8, value=3)
     refresh_sec = st.slider("Live Cycle Interval (sec)", min_value=3, max_value=30, value=6)
+
+    st.divider()
+    st.subheader("Chart Overlays (SMC Zones)")
+    show_ote = st.checkbox("Show 62%-79% OTE Zone", value=True)
+    show_fvg = st.checkbox("Show Active FVG & 50% Mid", value=True)
+
+    st.divider()
+    st.subheader("Position Size / Risk Calculator")
+    capital = st.number_input("Capital (INR / USD)", min_value=1000.0, value=100000.0, step=5000.0)
+    risk_pct = st.slider("Risk Per Trade (%)", min_value=0.25, max_value=5.0, value=1.0, step=0.25)
+    lot_size = st.number_input("Lot / Contract Size (1 for Equity)", min_value=1, value=1, step=1)
 
     st.divider()
     st.subheader("Screen & Chart Lock")
@@ -162,6 +173,14 @@ dec = int(snap.get("decimals", 2))
 source_badge = str(df["data_source"].iloc[-1]) if "data_source" in df.columns else "Unknown"
 engine_state = "🟢 LIVE RUNNING" if st.session_state.is_running else "⏸ STOPPED (START Dabayein)"
 
+# Position Size Calculation
+max_risk_amt = round(capital * (risk_pct / 100.0), 2)
+risk_per_unit = max(abs(float(snap["entry"]) - float(snap["stop_loss"])), 1e-6)
+raw_qty = max_risk_amt / risk_per_unit
+pos_qty = max(1, int(raw_qty)) if lot_size == 1 else max(1, int(raw_qty // lot_size))
+effective_units = pos_qty * lot_size
+est_reward_t1 = round(effective_units * abs(float(snap["target_1"]) - float(snap["entry"])), 2)
+
 st.caption(
     f"Engine: **{engine_state}** | Data: **{source_badge}** | "
     f"Tick: `{st.session_state.tick}` | Symbol: `{symbol}` (`{timeframe}`) | "
@@ -177,11 +196,17 @@ m4.metric("Est. R:R (T1)", f"1:{snap['rr_t1']}")
 m5.metric("Vol Ratio", f"{snap['vol_ratio']}x")
 m6.metric("ATR", f"{snap['atr']:.{dec}f}")
 
-# 6. Action & Execution Box
+# 6. Action & Execution Box + Risk Sizing Strip
 st.success(
     f"### {snap['stage']} — `{snap['action_call']}`\n"
     f"**Age Kya Karna Hai:**\n\n{snap['next_action']}"
 )
+
+r1, r2, r3, r4 = st.columns(4)
+r1.metric("Max Risk Budget", f"{max_risk_amt:,.2f}")
+r2.metric("Risk / Unit", f"{risk_per_unit:.{dec}f}")
+r3.metric("Suggested Size", f"{pos_qty} {'lots' if lot_size > 1 else 'qty'}")
+r4.metric("Est. Profit @ T1", f"{est_reward_t1:,.2f}")
 
 
 def render_chart_and_concepts():
@@ -202,6 +227,24 @@ def render_chart_and_concepts():
     fig.add_hline(y=snap["recent_sl"], line_dash="dash", line_color="cyan", annotation_text="Sell-Side Liquidity")
     fig.add_hline(y=snap["equilibrium"], line_dash="dot", line_color="gray", annotation_text="50% Equilibrium")
 
+    # OTE Zone (62% - 79%)
+    if show_ote:
+        if snap["effective_bias"] == "Bearish":
+            o_low, o_high = snap["bear_ote"]
+            fig.add_hrect(
+                y0=o_low, y1=o_high,
+                fillcolor="rgba(255, 165, 0, 0.14)", line_width=1, line_dash="dot", line_color="orange",
+                annotation_text="Bearish OTE (62-79%)", annotation_position="top right",
+            )
+        else:
+            o_low, o_high = snap["bull_ote"]
+            fig.add_hrect(
+                y0=o_low, y1=o_high,
+                fillcolor="rgba(0, 220, 180, 0.14)", line_width=1, line_dash="dot", line_color="teal",
+                annotation_text="Bullish OTE (62-79%)", annotation_position="bottom right",
+            )
+
+    # Order Blocks
     if snap["active_bull_ob"]:
         ob = snap["active_bull_ob"]
         fig.add_hrect(
@@ -218,6 +261,23 @@ def render_chart_and_concepts():
             annotation_text="Bearish OB", annotation_position="top left",
         )
 
+    # Active FVG & 50% Midpoint
+    if show_fvg:
+        if snap["active_bull_fvg"]:
+            fvg = snap["active_bull_fvg"]
+            fig.add_hrect(
+                y0=fvg["bottom"], y1=fvg["top"],
+                fillcolor="rgba(80, 200, 255, 0.13)", line_width=1, line_color="deepskyblue",
+                annotation_text=f"Bull FVG (50%: {fvg['mid50']})", annotation_position="bottom left",
+            )
+        if snap["active_bear_fvg"]:
+            fvg = snap["active_bear_fvg"]
+            fig.add_hrect(
+                y0=fvg["bottom"], y1=fvg["top"],
+                fillcolor="rgba(255, 110, 180, 0.13)", line_width=1, line_color="hotpink",
+                annotation_text=f"Bear FVG (50%: {fvg['mid50']})", annotation_position="top left",
+            )
+
     fig.add_hline(y=snap["stop_loss"], line_dash="dot", line_color="red", annotation_text="SL")
     fig.add_hline(y=snap["target_1"], line_dash="dot", line_color="lime", annotation_text="Target 1")
 
@@ -233,7 +293,7 @@ def render_chart_and_concepts():
     st.plotly_chart(
         fig,
         use_container_width=True,
-        key=f"smc_chart_{symbol}_{timeframe}_{chart_height}_{view_mode}_{use_mtf}",
+        key=f"smc_chart_{symbol}_{timeframe}_{chart_height}_{view_mode}_{use_mtf}_{show_ote}_{show_fvg}",
     )
 
     st.subheader("Complete Institutional & SMC Concept Matrix")
@@ -243,8 +303,8 @@ def render_chart_and_concepts():
     ]
     concepts_rows.append(
         {
-            "Concept": "Trade Plan (Entry / SL / T1 / T2)",
-            "Live Reading": f"{snap['entry']} / {snap['stop_loss']} / {snap['target_1']} / {snap['target_2']}",
+            "Concept": "Trade Plan & Size (Entry / SL / T1 / T2 / Size)",
+            "Live Reading": f"{snap['entry']} / {snap['stop_loss']} / {snap['target_1']} / {snap['target_2']} | {pos_qty}",
         }
     )
     st.table(concepts_rows)
