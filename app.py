@@ -1,3 +1,5 @@
+import numpy as np
+import pandas as pd
 import streamlit as st
 import plotly.graph_objects as go
 
@@ -43,6 +45,80 @@ HTF_MAP = {
     "15m": "1h",
     "1h": "1h",
 }
+
+
+def compute_vpvr(df: pd.DataFrame, bins: int = 24, dec: int = 2) -> dict:
+    """Computes Visible Range Volume Profile (POC, VAH, VAL, and bin distribution)."""
+    if df is None or df.empty:
+        return {"poc": 0.0, "vah": 0.0, "val": 0.0, "levels": [], "vols": []}
+
+    lows = df["low"].astype(float).values
+    highs = df["high"].astype(float).values
+    closes = df["close"].astype(float).values
+    vols = df["volume"].fillna(1.0).astype(float).values
+    vols = np.where(vols <= 0, 1.0, vols)
+
+    p_min = float(np.min(lows))
+    p_max = float(np.max(highs))
+    if p_max <= p_min:
+        p_max = p_min + 1.0
+
+    edges = np.linspace(p_min, p_max, bins + 1)
+    centers = 0.5 * (edges[:-1] + edges[1:])
+    bin_vols = np.zeros(bins, dtype=float)
+
+    # Distribute each candle's volume across overlapped price bins (typical price weighted)
+    typical = (highs + lows + closes) / 3.0
+    idx = np.clip(np.digitize(typical, edges) - 1, 0, bins - 1)
+    for b_i, v in zip(idx, vols):
+        bin_vols[b_i] += v
+
+    poc_idx = int(np.argmax(bin_vols))
+    poc_price = round(float(centers[poc_idx]), dec)
+
+    # 70% Value Area expansion outward from POC
+    total_vol = float(np.sum(bin_vols))
+    target_vol = 0.70 * total_vol
+    acc_vol = float(bin_vols[poc_idx])
+    lo_i = poc_idx
+    hi_i = poc_idx
+
+    while acc_vol < target_vol and (lo_i > 0 or hi_i < bins - 1):
+        left_v = bin_vols[lo_i - 1] if lo_i > 0 else -1.0
+        right_v = bin_vols[hi_i + 1] if hi_i < bins - 1 else -1.0
+        if right_v >= left_v and hi_i < bins - 1:
+            hi_i += 1
+            acc_vol += float(bin_vols[hi_i])
+        elif lo_i > 0:
+            lo_i -= 1
+            acc_vol += float(bin_vols[lo_i])
+        else:
+            break
+
+    val_price = round(float(edges[lo_i]), dec)
+    vah_price = round(float(edges[hi_i + 1]), dec)
+
+    return {
+        "poc": poc_price,
+        "vah": vah_price,
+        "val": val_price,
+        "levels": [round(float(c), dec) for c in centers],
+        "vols": bin_vols.tolist(),
+    }
+
+
+def evaluate_fii_dii(fii_net: float, dii_net: float) -> tuple[str, float]:
+    net_total = round(float(fii_net) + float(dii_net), 2)
+    if fii_net > 0 and dii_net > 0:
+        return "Strong Bullish (FII + DII Both Buying)", net_total
+    if fii_net < 0 and dii_net < 0:
+        return "Strong Bearish (FII + DII Both Selling)", net_total
+    if net_total > 250:
+        return "Mildly Bullish (Net Institutional Inflow)", net_total
+    if net_total < -250:
+        return "Mildly Bearish (Net Institutional Outflow)", net_total
+    return "Neutral / Tug-of-War (FII vs DII Offset)", net_total
+
 
 if "is_running" not in st.session_state:
     st.session_state.is_running = False
@@ -123,11 +199,17 @@ with st.sidebar:
     refresh_sec = st.slider("Live Cycle Interval (sec)", min_value=5, max_value=30, value=10)
 
     st.divider()
-    st.subheader("Chart Overlays (SMC + ICT + VWAP)")
+    st.subheader("Chart Overlays (SMC + ICT + VWAP + VPVR)")
     show_vwap = st.checkbox("Show VWAP Line", value=True)
+    show_vpvr = st.checkbox("Show VPVR (POC / VAH / VAL + Profile)", value=True)
     show_ote = st.checkbox("Show 62%-79% OTE Zone", value=True)
     show_fvg = st.checkbox("Show Active FVG & 50% Mid", value=True)
     show_gaps = st.checkbox("Show NDOG / NWOG Gap Lines", value=True)
+
+    st.divider()
+    st.subheader("FII / DII Institutional Flow (₹ Cr)")
+    fii_net_cr = st.number_input("FII Cash Net (₹ Cr)", value=0.0, step=100.0)
+    dii_net_cr = st.number_input("DII Cash Net (₹ Cr)", value=0.0, step=100.0)
 
     st.divider()
     st.subheader("Position Size / Risk Calculator")
@@ -187,7 +269,7 @@ def run_analysis_cycle(tick_val: int):
     return ltf_df, snap_out
 
 
-st.markdown("### Pro SMC + ICT + Institutional AI Trading Engine")
+st.markdown("### Pro SMC + ICT + VPVR + Institutional AI Trading Engine")
 
 b1, b2, b3, b_space = st.columns([1.4, 1.3, 1.6, 5.7])
 with b1:
@@ -212,6 +294,9 @@ def live_dashboard_fragment():
 
     df, snap = st.session_state.active_bundle
     dec = int(snap.get("decimals", 2))
+    vpvr = compute_vpvr(df, bins=24, dec=dec)
+    fii_dii_bias, net_inst_cr = evaluate_fii_dii(fii_net_cr, dii_net_cr)
+
     source_badge = str(df["data_source"].iloc[-1]) if "data_source" in df.columns else "Unknown"
     engine_state = "🟢 LIVE RUNNING" if st.session_state.is_running else "⏸ STOPPED (START Dabayein)"
 
@@ -225,8 +310,8 @@ def live_dashboard_fragment():
     st.caption(
         f"Engine: **{engine_state}** | Data: **{source_badge}** | "
         f"Tick: `{st.session_state.tick}` | Symbol: `{symbol}` (`{timeframe}`) | "
-        f"MTF Bias: **{snap['htf_bias']}** | AMD: **{snap.get('amd_phase', 'N/A')}** | "
-        f"Killzone: **{snap.get('ict_killzone', snap.get('session_name', 'N/A'))}**"
+        f"MTF Bias: **{snap['htf_bias']}** | VPVR POC: **{vpvr['poc']:.{dec}f}** | "
+        f"FII/DII: **{fii_dii_bias}**"
     )
 
     m1, m2, m3, m4, m5, m6, m7 = st.columns(7)
@@ -236,7 +321,7 @@ def live_dashboard_fragment():
     m4.metric("Win-Est", f"{snap['win_prob']}%", snap["conviction_tag"])
     m5.metric("EV / R:R (T1)", f"{snap['ev_r']:+.2f}R", f"1:{snap['rr_t1']}")
     m6.metric("Vol Ratio", f"{snap['vol_ratio']}x")
-    m7.metric("ATR", f"{snap['atr']:.{dec}f}")
+    m7.metric("VPVR POC", f"{vpvr['poc']:.{dec}f}")
 
     st.success(
         f"### {snap['stage']} — `{snap['action_call']}`\n"
@@ -245,15 +330,16 @@ def live_dashboard_fragment():
 
     r1, r2, r3, r4 = st.columns(4)
     r1.metric("Max Risk Budget", f"{max_risk_amt:,.2f}")
-    r2.metric("Risk / Unit", f"{risk_per_unit:.{dec}f}")
-    r3.metric("Suggested Size", f"{pos_qty} {'lots' if lot_size > 1 else 'qty'}")
-    r4.metric("Est. Profit @ T1", f"{est_reward_t1:,.2f}")
+    r2.metric("Suggested Size", f"{pos_qty} {'lots' if lot_size > 1 else 'qty'}")
+    r3.metric("Est. Profit @ T1", f"{est_reward_t1:,.2f}")
+    r4.metric("FII + DII Net (₹ Cr)", f"{net_inst_cr:+,.2f}", f"FII {fii_net_cr:+.0f} | DII {dii_net_cr:+.0f}")
 
     def render_chart_and_concepts():
+        x_vals = df["timestamp"].astype(str).tolist()
         fig = go.Figure(
             data=[
                 go.Candlestick(
-                    x=df["timestamp"].astype(str),
+                    x=x_vals,
                     open=df["open"],
                     high=df["high"],
                     low=df["low"],
@@ -262,6 +348,50 @@ def live_dashboard_fragment():
                 )
             ]
         )
+
+        # VPVR Horizontal Histogram on secondary top x-axis (right-aligned) + POC/VAH/VAL lines
+        if show_vpvr and vpvr["levels"]:
+            max_v = max(vpvr["vols"]) if max(vpvr["vols"]) > 0 else 1.0
+            fig.add_trace(
+                go.Bar(
+                    x=vpvr["vols"],
+                    y=vpvr["levels"],
+                    orientation="h",
+                    xaxis="x2",
+                    name="VPVR Volume",
+                    marker=dict(
+                        color=[
+                            "rgba(255, 0, 200, 0.45)" if lvl == vpvr["poc"] else "rgba(100, 180, 255, 0.22)"
+                            for lvl in vpvr["levels"]
+                        ]
+                    ),
+                    hovertemplate="Price: %{y}<br>Volume: %{x:,.0f}<extra>VPVR</extra>",
+                )
+            )
+            fig.add_hline(
+                y=vpvr["poc"],
+                line_dash="solid",
+                line_width=1.8,
+                line_color="magenta",
+                annotation_text=f"VPVR POC ({vpvr['poc']:.{dec}f})",
+                annotation_position="bottom left",
+            )
+            fig.add_hline(
+                y=vpvr["vah"],
+                line_dash="dot",
+                line_width=1.2,
+                line_color="orchid",
+                annotation_text=f"VAH ({vpvr['vah']:.{dec}f})",
+                annotation_position="top right",
+            )
+            fig.add_hline(
+                y=vpvr["val"],
+                line_dash="dot",
+                line_width=1.2,
+                line_color="skyblue",
+                annotation_text=f"VAL ({vpvr['val']:.{dec}f})",
+                annotation_position="bottom right",
+            )
 
         if show_vwap:
             fig.add_hline(
@@ -346,14 +476,24 @@ def live_dashboard_fragment():
         fig.add_hline(y=snap["stop_loss"], line_dash="dot", line_color="red", annotation_text="SL")
         fig.add_hline(y=snap["target_1"], line_dash="dot", line_color="lime", annotation_text="Target 1")
 
+        max_vpvr_vol = max(vpvr["vols"]) if (show_vpvr and vpvr["vols"]) else 1.0
         fig.update_xaxes(type="category", nticks=12)
         fig.update_layout(
             height=chart_height,
             autosize=True,
             xaxis_rangeslider_visible=False,
+            xaxis2=dict(
+                overlaying="x",
+                side="top",
+                range=[max_vpvr_vol * 4.2, 0],  # Right-aligned compact volume profile bars
+                showgrid=False,
+                showticklabels=False,
+                zeroline=False,
+            ),
+            barmode="overlay",
             template="plotly_dark",
             margin=dict(l=10, r=10, t=35, b=10),
-            title=f"{symbol} ({timeframe} | MTF: {snap['htf_bias']} | AMD: {snap.get('amd_phase', 'N/A')}) — {source_badge}",
+            title=f"{symbol} ({timeframe} | MTF: {snap['htf_bias']} | POC: {vpvr['poc']:.{dec}f}) — {source_badge}",
         )
         st.plotly_chart(
             fig,
@@ -362,11 +502,23 @@ def live_dashboard_fragment():
             config={"displayModeBar": True, "scrollZoom": True},
         )
 
-        st.subheader("Complete Institutional, SMC & ICT Concept Matrix")
+        st.subheader("Complete Institutional, SMC, ICT & VPVR Concept Matrix")
         concepts_rows = [
             {"Concept": k, "Live Reading": str(v)}
             for k, v in snap.get("concepts_used", {}).items()
         ]
+        concepts_rows.append(
+            {
+                "Concept": "VPVR Levels (POC / VAH / VAL)",
+                "Live Reading": f"POC: {vpvr['poc']:.{dec}f} | VAH: {vpvr['vah']:.{dec}f} | VAL: {vpvr['val']:.{dec}f}",
+            }
+        )
+        concepts_rows.append(
+            {
+                "Concept": "FII / DII Institutional Flow",
+                "Live Reading": f"{fii_dii_bias} (FII: {fii_net_cr:+.2f} Cr | DII: {dii_net_cr:+.2f} Cr | Net: {net_inst_cr:+.2f} Cr)",
+            }
+        )
         concepts_rows.append(
             {
                 "Concept": "Trade Plan & Size (Entry / SL / T1 / T2 / Size)",
@@ -376,25 +528,31 @@ def live_dashboard_fragment():
         st.table(concepts_rows)
 
     def render_ai_copilot():
-        st.subheader("AI Trading Co-Pilot (SMC + ICT + MTF + VWAP + Live Market)")
-        st.caption("Poochhein ki abhi BUY ya SELL kab banega, invalidation kya hai, aur kaunse SMC/ICT concepts active hain.")
+        st.subheader("AI Trading Co-Pilot (SMC + ICT + VPVR + MTF + VWAP)")
+        st.caption("Poochhein ki abhi BUY ya SELL kab banega, invalidation kya hai, aur VPVR/SMC levels kya dikha rahe hain.")
 
         quick_prompt = st.selectbox(
             "Turant poochne wale sawal:",
             [
                 "Abhi BUY ya SELL kab karna chahiye aur kis confirmation ka wait karoon?",
-                "MTF bias, ICT killzone/AMD, VWAP, liquidity sweep aur OB/FVG/OTE ke hisaab se setup kaisa hai?",
+                "MTF bias, ICT killzone/AMD, VWAP, VPVR (POC/VAH/VAL) aur OB/FVG/OTE ke hisaab se setup kaisa hai?",
                 "Stop-Loss invalidation aur Target 1/2 ka exact logic kya hai?",
             ],
         )
         if st.button("AI Se Poocho", use_container_width=True):
-            ans = ask_smc_ai(quick_prompt, snap, symbol, timeframe, api_key=api_key)
+            enriched_snap = dict(snap)
+            enriched_snap["vpvr"] = {"poc": vpvr["poc"], "vah": vpvr["vah"], "val": vpvr["val"]}
+            enriched_snap["fii_dii"] = {"fii_net_cr": fii_net_cr, "dii_net_cr": dii_net_cr, "bias": fii_dii_bias}
+            ans = ask_smc_ai(quick_prompt, enriched_snap, symbol, timeframe, api_key=api_key)
             st.session_state.chat_history.append(("user", quick_prompt))
             st.session_state.chat_history.append(("assistant", ans))
 
         custom_q = st.chat_input("Yahan apna sawal likhein...")
         if custom_q:
-            ans = ask_smc_ai(custom_q, snap, symbol, timeframe, api_key=api_key)
+            enriched_snap = dict(snap)
+            enriched_snap["vpvr"] = {"poc": vpvr["poc"], "vah": vpvr["vah"], "val": vpvr["val"]}
+            enriched_snap["fii_dii"] = {"fii_net_cr": fii_net_cr, "dii_net_cr": dii_net_cr, "bias": fii_dii_bias}
+            ans = ask_smc_ai(custom_q, enriched_snap, symbol, timeframe, api_key=api_key)
             st.session_state.chat_history.append(("user", custom_q))
             st.session_state.chat_history.append(("assistant", ans))
 
