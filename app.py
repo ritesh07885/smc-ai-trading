@@ -1,8 +1,11 @@
-import time
 import streamlit as st
 import plotly.graph_objects as go
 
-from market_feed import get_market_data, get_search_suggestions
+from market_feed import (
+    DATA_PROVIDERS,
+    get_market_data,
+    get_search_suggestions,
+)
 from smc_engine import analyze_smc
 from ai_chat import ask_smc_ai, get_code_rules_summary
 
@@ -62,7 +65,7 @@ with st.sidebar:
     search_q = st.text_input(
         "Stock ya Pair Search Karein",
         value="",
-        placeholder="Jaise: RELIANCE, TCS, IRCTC, EUR/USD...",
+        placeholder="Jaise: RELIANCE, TMCV, TMPV, TCS...",
     )
     suggestions = get_search_suggestions(search_q, limit=6)
 
@@ -85,6 +88,28 @@ with st.sidebar:
             if st.button(s_item, key=f"sugg_btn_{s_item}", use_container_width=True):
                 st.session_state.selected_symbol = s_item
                 st.rerun()
+
+    st.divider()
+    st.header("NSE / Market Data API Keys")
+    data_provider = st.selectbox("Data Platform / API Source", DATA_PROVIDERS, index=0)
+
+    provider_config = {"provider": data_provider, "api_key": "", "access_token": "", "client_id": ""}
+    if data_provider == "Dhan (NSE API)":
+        provider_config["client_id"] = st.text_input("Dhan Client ID", type="password")
+        provider_config["access_token"] = st.text_input("Dhan Access Token / API Key", type="password")
+    elif data_provider == "Kotak Neo (NSE API)":
+        provider_config["api_key"] = st.text_input("Kotak Neo Consumer / API Key", type="password")
+        provider_config["access_token"] = st.text_input("Kotak Neo Session / Access Token", type="password")
+    elif data_provider == "Angel One SmartAPI (NSE API)":
+        provider_config["api_key"] = st.text_input("SmartAPI Key", type="password")
+        provider_config["client_id"] = st.text_input("Angel Client Code", type="password")
+    elif data_provider == "Zerodha Kite (NSE API)":
+        provider_config["api_key"] = st.text_input("Kite API Key", type="password")
+        provider_config["access_token"] = st.text_input("Kite Access Token", type="password")
+    elif data_provider == "Twelve Data / Alpha Vantage":
+        provider_config["api_key"] = st.text_input("Market Data API Key", type="password")
+    else:
+        st.caption("yfinance active hai — iske liye kisi API key ki zaroorat nahi.")
 
     st.divider()
     st.header("Engine Settings")
@@ -127,10 +152,24 @@ with st.sidebar:
 
 
 def run_analysis_cycle(tick_val: int):
-    ltf_df = get_market_data(symbol, timeframe, bars=120, seed_offset=tick_val, use_live=use_live)
+    ltf_df = get_market_data(
+        symbol,
+        timeframe,
+        bars=120,
+        seed_offset=tick_val,
+        use_live=use_live,
+        data_provider=data_provider,
+        provider_config=provider_config,
+    )
     htf_df = (
         get_market_data(
-            symbol, HTF_MAP.get(timeframe, "1h"), bars=80, seed_offset=tick_val, use_live=use_live
+            symbol,
+            HTF_MAP.get(timeframe, "1h"),
+            bars=80,
+            seed_offset=tick_val,
+            use_live=use_live,
+            data_provider=data_provider,
+            provider_config=provider_config,
         )
         if use_mtf
         else None
