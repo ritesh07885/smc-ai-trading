@@ -94,8 +94,11 @@ with st.sidebar:
     data_provider = st.selectbox("Data Platform / API Source", DATA_PROVIDERS, index=0)
 
     provider_config = {"provider": data_provider, "api_key": "", "access_token": "", "client_id": ""}
-    if data_provider == "Dhan (NSE API)":
-        provider_config["client_id"] = st.text_input("Dhan Client ID", type="password")
+    if data_provider == "Groww (NSE)":
+        provider_config["api_key"] = st.text_input("Groww API Key / Token (Optional)", type="password")
+        st.caption("Groww key na ho toh bhi yfinance ke zariye NSE data load hota rahega.")
+    elif data_provider == "Dhan (NSE API)":
+        provider_config["client_id"] = st.text_input("Dhan Client ID (Optional)", type="password")
         provider_config["access_token"] = st.text_input("Dhan Access Token / API Key", type="password")
     elif data_provider == "Kotak Neo (NSE API)":
         provider_config["api_key"] = st.text_input("Kotak Neo Consumer / API Key", type="password")
