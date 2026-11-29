@@ -8,7 +8,6 @@ from ai_chat import ask_smc_ai, get_code_rules_summary
 
 st.set_page_config(page_title="Pro SMC + ICT + AI Trading Engine", layout="wide")
 
-# Full-screen & Layout Lock CSS
 st.markdown(
     """
     <style>
@@ -42,7 +41,6 @@ HTF_MAP = {
     "1h": "1h",
 }
 
-# 1. Session State
 if "is_running" not in st.session_state:
     st.session_state.is_running = False
 if "tick" not in st.session_state:
@@ -59,7 +57,6 @@ if "active_bundle" not in st.session_state:
         analyze_smc(init_df, swing_lookback=3, htf_df=init_htf, symbol="NIFTY 50", timeframe="5m"),
     )
 
-# 2. Sidebar Settings + Search & Suggestions + Overlays + Risk Calculator
 with st.sidebar:
     st.header("Stock / Pair Search")
     search_q = st.text_input(
@@ -95,7 +92,7 @@ with st.sidebar:
     use_live = st.checkbox("Real Market Data (yfinance)", value=True)
     use_mtf = st.checkbox("Multi-Timeframe (MTF) Bias Filter", value=True)
     swing_len = st.slider("Swing Lookback Candles", min_value=2, max_value=8, value=3)
-    refresh_sec = st.slider("Live Cycle Interval (sec)", min_value=3, max_value=30, value=6)
+    refresh_sec = st.slider("Live Cycle Interval (sec)", min_value=5, max_value=30, value=10)
 
     st.divider()
     st.subheader("Chart Overlays (SMC + ICT + VWAP)")
@@ -148,7 +145,6 @@ def run_analysis_cycle(tick_val: int):
     return ltf_df, snap_out
 
 
-# 3. Top Header & Dedicated Controls Row
 st.markdown("### Pro SMC + ICT + Institutional AI Trading Engine")
 
 b1, b2, b3, b_space = st.columns([1.4, 1.3, 1.6, 5.7])
@@ -165,229 +161,223 @@ with b3:
         st.session_state.tick += 1
         st.session_state.active_bundle = run_analysis_cycle(st.session_state.tick)
 
-# 4. Run live cycle only when START is ON
-if st.session_state.is_running:
-    st.session_state.tick += 1
-    st.session_state.active_bundle = run_analysis_cycle(st.session_state.tick)
 
-df, snap = st.session_state.active_bundle
-dec = int(snap.get("decimals", 2))
-source_badge = str(df["data_source"].iloc[-1]) if "data_source" in df.columns else "Unknown"
-engine_state = "🟢 LIVE RUNNING" if st.session_state.is_running else "⏸ STOPPED (START Dabayein)"
+@st.fragment(run_every=refresh_sec if st.session_state.is_running else None)
+def live_dashboard_fragment():
+    if st.session_state.is_running:
+        st.session_state.tick += 1
+        st.session_state.active_bundle = run_analysis_cycle(st.session_state.tick)
 
-# Position Size Calculation
-max_risk_amt = round(capital * (risk_pct / 100.0), 2)
-risk_per_unit = max(abs(float(snap["entry"]) - float(snap["stop_loss"])), 1e-6)
-raw_qty = max_risk_amt / risk_per_unit
-pos_qty = max(1, int(raw_qty)) if lot_size == 1 else max(1, int(raw_qty // lot_size))
-effective_units = pos_qty * lot_size
-est_reward_t1 = round(effective_units * abs(float(snap["target_1"]) - float(snap["entry"])), 2)
+    df, snap = st.session_state.active_bundle
+    dec = int(snap.get("decimals", 2))
+    source_badge = str(df["data_source"].iloc[-1]) if "data_source" in df.columns else "Unknown"
+    engine_state = "🟢 LIVE RUNNING" if st.session_state.is_running else "⏸ STOPPED (START Dabayein)"
 
-st.caption(
-    f"Engine: **{engine_state}** | Data: **{source_badge}** | "
-    f"Tick: `{st.session_state.tick}` | Symbol: `{symbol}` (`{timeframe}`) | "
-    f"MTF Bias: **{snap['htf_bias']}** | AMD: **{snap.get('amd_phase', 'N/A')}** | "
-    f"Killzone: **{snap.get('ict_killzone', snap.get('session_name', 'N/A'))}**"
-)
+    max_risk_amt = round(capital * (risk_pct / 100.0), 2)
+    risk_per_unit = max(abs(float(snap["entry"]) - float(snap["stop_loss"])), 1e-6)
+    raw_qty = max_risk_amt / risk_per_unit
+    pos_qty = max(1, int(raw_qty)) if lot_size == 1 else max(1, int(raw_qty // lot_size))
+    effective_units = pos_qty * lot_size
+    est_reward_t1 = round(effective_units * abs(float(snap["target_1"]) - float(snap["entry"])), 2)
 
-# 5. Top Metrics (SMC + ICT + Forecast + EV)
-m1, m2, m3, m4, m5, m6, m7 = st.columns(7)
-m1.metric("Last Price", f"{snap['last_close']:.{dec}f}")
-m2.metric("Signal", snap["signal"], snap["effective_bias"])
-m3.metric("Confluence", f"{snap['confluence_score']}/100")
-m4.metric("Win-Est", f"{snap['win_prob']}%", snap["conviction_tag"])
-m5.metric("EV / R:R (T1)", f"{snap['ev_r']:+.2f}R", f"1:{snap['rr_t1']}")
-m6.metric("Vol Ratio", f"{snap['vol_ratio']}x")
-m7.metric("ATR", f"{snap['atr']:.{dec}f}")
+    st.caption(
+        f"Engine: **{engine_state}** | Data: **{source_badge}** | "
+        f"Tick: `{st.session_state.tick}` | Symbol: `{symbol}` (`{timeframe}`) | "
+        f"MTF Bias: **{snap['htf_bias']}** | AMD: **{snap.get('amd_phase', 'N/A')}** | "
+        f"Killzone: **{snap.get('ict_killzone', snap.get('session_name', 'N/A'))}**"
+    )
 
-# 6. Action & Execution Box + Risk Sizing Strip
-st.success(
-    f"### {snap['stage']} — `{snap['action_call']}`\n"
-    f"**Age Kya Karna Hai:**\n\n{snap['next_action']}"
-)
+    m1, m2, m3, m4, m5, m6, m7 = st.columns(7)
+    m1.metric("Last Price", f"{snap['last_close']:.{dec}f}")
+    m2.metric("Signal", snap["signal"], snap["effective_bias"])
+    m3.metric("Confluence", f"{snap['confluence_score']}/100")
+    m4.metric("Win-Est", f"{snap['win_prob']}%", snap["conviction_tag"])
+    m5.metric("EV / R:R (T1)", f"{snap['ev_r']:+.2f}R", f"1:{snap['rr_t1']}")
+    m6.metric("Vol Ratio", f"{snap['vol_ratio']}x")
+    m7.metric("ATR", f"{snap['atr']:.{dec}f}")
 
-r1, r2, r3, r4 = st.columns(4)
-r1.metric("Max Risk Budget", f"{max_risk_amt:,.2f}")
-r2.metric("Risk / Unit", f"{risk_per_unit:.{dec}f}")
-r3.metric("Suggested Size", f"{pos_qty} {'lots' if lot_size > 1 else 'qty'}")
-r4.metric("Est. Profit @ T1", f"{est_reward_t1:,.2f}")
+    st.success(
+        f"### {snap['stage']} — `{snap['action_call']}`\n"
+        f"**Age Kya Karna Hai:**\n\n{snap['next_action']}"
+    )
 
+    r1, r2, r3, r4 = st.columns(4)
+    r1.metric("Max Risk Budget", f"{max_risk_amt:,.2f}")
+    r2.metric("Risk / Unit", f"{risk_per_unit:.{dec}f}")
+    r3.metric("Suggested Size", f"{pos_qty} {'lots' if lot_size > 1 else 'qty'}")
+    r4.metric("Est. Profit @ T1", f"{est_reward_t1:,.2f}")
 
-def render_chart_and_concepts():
-    fig = go.Figure(
-        data=[
-            go.Candlestick(
-                x=df["timestamp"].astype(str),
-                open=df["open"],
-                high=df["high"],
-                low=df["low"],
-                close=df["close"],
-                name=symbol,
+    def render_chart_and_concepts():
+        fig = go.Figure(
+            data=[
+                go.Candlestick(
+                    x=df["timestamp"].astype(str),
+                    open=df["open"],
+                    high=df["high"],
+                    low=df["low"],
+                    close=df["close"],
+                    name=symbol,
+                )
+            ]
+        )
+
+        if show_vwap:
+            fig.add_hline(
+                y=snap["vwap"],
+                line_dash="solid",
+                line_width=1.8,
+                line_color="yellow",
+                annotation_text=f"VWAP ({snap['vwap']:.{dec}f})",
+                annotation_position="top left",
             )
+
+        fig.add_hline(y=snap["recent_sh"], line_dash="dash", line_color="orange", annotation_text="Buy-Side Liquidity")
+        fig.add_hline(y=snap["recent_sl"], line_dash="dash", line_color="cyan", annotation_text="Sell-Side Liquidity")
+        fig.add_hline(y=snap["equilibrium"], line_dash="dot", line_color="gray", annotation_text="50% Equilibrium")
+
+        if show_gaps:
+            if snap.get("ndog_mid") is not None:
+                fig.add_hline(
+                    y=snap["ndog_mid"],
+                    line_dash="dashdot",
+                    line_color="violet",
+                    annotation_text=f"NDOG Mid ({snap['ndog_mid']:.{dec}f})",
+                    annotation_position="bottom right",
+                )
+            if snap.get("nwog_mid") is not None:
+                fig.add_hline(
+                    y=snap["nwog_mid"],
+                    line_dash="longdashdot",
+                    line_color="gold",
+                    annotation_text=f"NWOG Mid ({snap['nwog_mid']:.{dec}f})",
+                    annotation_position="top right",
+                )
+
+        if show_ote:
+            if snap["effective_bias"] == "Bearish":
+                o_low, o_high = snap["bear_ote"]
+                fig.add_hrect(
+                    y0=o_low, y1=o_high,
+                    fillcolor="rgba(255, 165, 0, 0.14)", line_width=1, line_dash="dot", line_color="orange",
+                    annotation_text="Bearish OTE (62-79%)", annotation_position="top right",
+                )
+            else:
+                o_low, o_high = snap["bull_ote"]
+                fig.add_hrect(
+                    y0=o_low, y1=o_high,
+                    fillcolor="rgba(0, 220, 180, 0.14)", line_width=1, line_dash="dot", line_color="teal",
+                    annotation_text="Bullish OTE (62-79%)", annotation_position="bottom right",
+                )
+
+        if snap["active_bull_ob"]:
+            ob = snap["active_bull_ob"]
+            fig.add_hrect(
+                y0=ob["low"], y1=ob["high"],
+                fillcolor="rgba(0, 200, 100, 0.20)", line_width=1, line_color="green",
+                annotation_text="Bullish OB", annotation_position="bottom left",
+            )
+
+        if snap["active_bear_ob"]:
+            ob = snap["active_bear_ob"]
+            fig.add_hrect(
+                y0=ob["low"], y1=ob["high"],
+                fillcolor="rgba(255, 70, 70, 0.20)", line_width=1, line_color="red",
+                annotation_text="Bearish OB", annotation_position="top left",
+            )
+
+        if show_fvg:
+            if snap["active_bull_fvg"]:
+                fvg = snap["active_bull_fvg"]
+                fig.add_hrect(
+                    y0=fvg["bottom"], y1=fvg["top"],
+                    fillcolor="rgba(80, 200, 255, 0.13)", line_width=1, line_color="deepskyblue",
+                    annotation_text=f"Bull FVG (50%: {fvg['mid50']})", annotation_position="bottom left",
+                )
+            if snap["active_bear_fvg"]:
+                fvg = snap["active_bear_fvg"]
+                fig.add_hrect(
+                    y0=fvg["bottom"], y1=fvg["top"],
+                    fillcolor="rgba(255, 110, 180, 0.13)", line_width=1, line_color="hotpink",
+                    annotation_text=f"Bear FVG (50%: {fvg['mid50']})", annotation_position="top left",
+                )
+
+        fig.add_hline(y=snap["stop_loss"], line_dash="dot", line_color="red", annotation_text="SL")
+        fig.add_hline(y=snap["target_1"], line_dash="dot", line_color="lime", annotation_text="Target 1")
+
+        fig.update_xaxes(type="category", nticks=12)
+        fig.update_layout(
+            height=chart_height,
+            autosize=True,
+            xaxis_rangeslider_visible=False,
+            template="plotly_dark",
+            margin=dict(l=10, r=10, t=35, b=10),
+            title=f"{symbol} ({timeframe} | MTF: {snap['htf_bias']} | AMD: {snap.get('amd_phase', 'N/A')}) — {source_badge}",
+        )
+        st.plotly_chart(
+            fig,
+            use_container_width=True,
+            key="smc_main_candlestick_chart",
+            config={"displayModeBar": True, "scrollZoom": True},
+        )
+
+        st.subheader("Complete Institutional, SMC & ICT Concept Matrix")
+        concepts_rows = [
+            {"Concept": k, "Live Reading": str(v)}
+            for k, v in snap.get("concepts_used", {}).items()
         ]
-    )
-
-    if show_vwap:
-        fig.add_hline(
-            y=snap["vwap"],
-            line_dash="solid",
-            line_width=1.8,
-            line_color="yellow",
-            annotation_text=f"VWAP ({snap['vwap']:.{dec}f})",
-            annotation_position="top left",
+        concepts_rows.append(
+            {
+                "Concept": "Trade Plan & Size (Entry / SL / T1 / T2 / Size)",
+                "Live Reading": f"{snap['entry']} / {snap['stop_loss']} / {snap['target_1']} / {snap['target_2']} | {pos_qty}",
+            }
         )
+        st.table(concepts_rows)
 
-    fig.add_hline(y=snap["recent_sh"], line_dash="dash", line_color="orange", annotation_text="Buy-Side Liquidity")
-    fig.add_hline(y=snap["recent_sl"], line_dash="dash", line_color="cyan", annotation_text="Sell-Side Liquidity")
-    fig.add_hline(y=snap["equilibrium"], line_dash="dot", line_color="gray", annotation_text="50% Equilibrium")
+    def render_ai_copilot():
+        st.subheader("AI Trading Co-Pilot (SMC + ICT + MTF + VWAP + Live Market)")
+        st.caption("Poochhein ki abhi BUY ya SELL kab banega, invalidation kya hai, aur kaunse SMC/ICT concepts active hain.")
 
-    if show_gaps:
-        if snap.get("ndog_mid") is not None:
-            fig.add_hline(
-                y=snap["ndog_mid"],
-                line_dash="dashdot",
-                line_color="violet",
-                annotation_text=f"NDOG Mid ({snap['ndog_mid']:.{dec}f})",
-                annotation_position="bottom right",
-            )
-        if snap.get("nwog_mid") is not None:
-            fig.add_hline(
-                y=snap["nwog_mid"],
-                line_dash="longdashdot",
-                line_color="gold",
-                annotation_text=f"NWOG Mid ({snap['nwog_mid']:.{dec}f})",
-                annotation_position="top right",
-            )
-
-    if show_ote:
-        if snap["effective_bias"] == "Bearish":
-            o_low, o_high = snap["bear_ote"]
-            fig.add_hrect(
-                y0=o_low, y1=o_high,
-                fillcolor="rgba(255, 165, 0, 0.14)", line_width=1, line_dash="dot", line_color="orange",
-                annotation_text="Bearish OTE (62-79%)", annotation_position="top right",
-            )
-        else:
-            o_low, o_high = snap["bull_ote"]
-            fig.add_hrect(
-                y0=o_low, y1=o_high,
-                fillcolor="rgba(0, 220, 180, 0.14)", line_width=1, line_dash="dot", line_color="teal",
-                annotation_text="Bullish OTE (62-79%)", annotation_position="bottom right",
-            )
-
-    if snap["active_bull_ob"]:
-        ob = snap["active_bull_ob"]
-        fig.add_hrect(
-            y0=ob["low"], y1=ob["high"],
-            fillcolor="rgba(0, 200, 100, 0.20)", line_width=1, line_color="green",
-            annotation_text="Bullish OB", annotation_position="bottom left",
+        quick_prompt = st.selectbox(
+            "Turant poochne wale sawal:",
+            [
+                "Abhi BUY ya SELL kab karna chahiye aur kis confirmation ka wait karoon?",
+                "MTF bias, ICT killzone/AMD, VWAP, liquidity sweep aur OB/FVG/OTE ke hisaab se setup kaisa hai?",
+                "Stop-Loss invalidation aur Target 1/2 ka exact logic kya hai?",
+            ],
         )
+        if st.button("AI Se Poocho", use_container_width=True):
+            ans = ask_smc_ai(quick_prompt, snap, symbol, timeframe, api_key=api_key)
+            st.session_state.chat_history.append(("user", quick_prompt))
+            st.session_state.chat_history.append(("assistant", ans))
 
-    if snap["active_bear_ob"]:
-        ob = snap["active_bear_ob"]
-        fig.add_hrect(
-            y0=ob["low"], y1=ob["high"],
-            fillcolor="rgba(255, 70, 70, 0.20)", line_width=1, line_color="red",
-            annotation_text="Bearish OB", annotation_position="top left",
-        )
+        custom_q = st.chat_input("Yahan apna sawal likhein...")
+        if custom_q:
+            ans = ask_smc_ai(custom_q, snap, symbol, timeframe, api_key=api_key)
+            st.session_state.chat_history.append(("user", custom_q))
+            st.session_state.chat_history.append(("assistant", ans))
 
-    if show_fvg:
-        if snap["active_bull_fvg"]:
-            fvg = snap["active_bull_fvg"]
-            fig.add_hrect(
-                y0=fvg["bottom"], y1=fvg["top"],
-                fillcolor="rgba(80, 200, 255, 0.13)", line_width=1, line_color="deepskyblue",
-                annotation_text=f"Bull FVG (50%: {fvg['mid50']})", annotation_position="bottom left",
-            )
-        if snap["active_bear_fvg"]:
-            fvg = snap["active_bear_fvg"]
-            fig.add_hrect(
-                y0=fvg["bottom"], y1=fvg["top"],
-                fillcolor="rgba(255, 110, 180, 0.13)", line_width=1, line_color="hotpink",
-                annotation_text=f"Bear FVG (50%: {fvg['mid50']})", annotation_position="top left",
-            )
+        chat_container = st.container(height=420)
+        with chat_container:
+            for role, text in st.session_state.chat_history[-8:]:
+                with st.chat_message(role):
+                    st.markdown(text)
 
-    fig.add_hline(y=snap["stop_loss"], line_dash="dot", line_color="red", annotation_text="SL")
-    fig.add_hline(y=snap["target_1"], line_dash="dot", line_color="lime", annotation_text="Target 1")
-
-    fig.update_xaxes(type="category", nticks=12)
-    fig.update_layout(
-        height=chart_height,
-        autosize=True,
-        xaxis_rangeslider_visible=False,
-        template="plotly_dark",
-        margin=dict(l=10, r=10, t=35, b=10),
-        title=f"{symbol} ({timeframe} | MTF: {snap['htf_bias']} | AMD: {snap.get('amd_phase', 'N/A')}) — {source_badge}",
-    )
-    st.plotly_chart(
-        fig,
-        use_container_width=True,
-        key=f"smc_chart_{symbol}_{timeframe}_{chart_height}_{view_mode}_{use_mtf}_{show_vwap}_{show_ote}_{show_fvg}_{show_gaps}",
-    )
-
-    st.subheader("Complete Institutional, SMC & ICT Concept Matrix")
-    concepts_rows = [
-        {"Concept": k, "Live Reading": str(v)}
-        for k, v in snap.get("concepts_used", {}).items()
-    ]
-    concepts_rows.append(
-        {
-            "Concept": "Trade Plan & Size (Entry / SL / T1 / T2 / Size)",
-            "Live Reading": f"{snap['entry']} / {snap['stop_loss']} / {snap['target_1']} / {snap['target_2']} | {pos_qty}",
-        }
-    )
-    st.table(concepts_rows)
-
-
-def render_ai_copilot():
-    st.subheader("AI Trading Co-Pilot (SMC + ICT + MTF + VWAP + Live Market)")
-    st.caption("Poochhein ki abhi BUY ya SELL kab banega, invalidation kya hai, aur kaunse SMC/ICT concepts active hain.")
-
-    quick_prompt = st.selectbox(
-        "Turant poochne wale sawal:",
-        [
-            "Abhi BUY ya SELL kab karna chahiye aur kis confirmation ka wait karoon?",
-            "MTF bias, ICT killzone/AMD, VWAP, liquidity sweep aur OB/FVG/OTE ke hisaab se setup kaisa hai?",
-            "Stop-Loss invalidation aur Target 1/2 ka exact logic kya hai?",
-        ],
-    )
-    if st.button("AI Se Poocho", use_container_width=True):
-        ans = ask_smc_ai(quick_prompt, snap, symbol, timeframe, api_key=api_key)
-        st.session_state.chat_history.append(("user", quick_prompt))
-        st.session_state.chat_history.append(("assistant", ans))
-
-    custom_q = st.chat_input("Yahan apna sawal likhein...")
-    if custom_q:
-        ans = ask_smc_ai(custom_q, snap, symbol, timeframe, api_key=api_key)
-        st.session_state.chat_history.append(("user", custom_q))
-        st.session_state.chat_history.append(("assistant", ans))
-
-    chat_container = st.container(height=420)
-    with chat_container:
-        for role, text in st.session_state.chat_history[-8:]:
-            with st.chat_message(role):
-                st.markdown(text)
-
-
-# 7. Layout Rendering
-if view_mode == "Split View (Chart + AI)":
-    left_col, right_col = st.columns([1.65, 1.0])
-    with left_col:
+    if view_mode == "Split View (Chart + AI)":
+        left_col, right_col = st.columns([1.65, 1.0])
+        with left_col:
+            render_chart_and_concepts()
+        with right_col:
+            render_ai_copilot()
+    elif view_mode == "Full Width Chart (AI Neeche)":
         render_chart_and_concepts()
-    with right_col:
+        st.divider()
         render_ai_copilot()
-elif view_mode == "Full Width Chart (AI Neeche)":
-    render_chart_and_concepts()
-    st.divider()
-    render_ai_copilot()
-else:
-    render_chart_and_concepts()
+    else:
+        render_chart_and_concepts()
+
+
+live_dashboard_fragment()
 
 if show_code:
     with st.expander("Aapka Active SMC Code (`smc_engine.py`)", expanded=True):
         st.code(get_code_rules_summary(), language="python")
-
-# 8. Auto-refresh Loop When START Is ON
-if st.session_state.is_running:
-    time.sleep(refresh_sec)
-    st.rerun()
