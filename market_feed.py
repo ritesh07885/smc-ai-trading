@@ -36,6 +36,9 @@ BASE_WATCHLIST = [
     "UCOBANK",
     "EUR/USD",
     "GBP/USD",
+    "USD/JPY",
+    "AUD/USD",
+    "USD/INR",
 ]
 
 EXPLICIT_TICKER_MAP = {
@@ -49,6 +52,9 @@ EXPLICIT_TICKER_MAP = {
     "TMPV.NS": ("TMPV.NS", 2, False, 258.0),
     "EUR/USD": ("EURUSD=X", 5, True, 1.09),
     "GBP/USD": ("GBPUSD=X", 5, True, 1.27),
+    "USD/JPY": ("USDJPY=X", 3, True, 152.0),
+    "AUD/USD": ("AUDUSD=X", 5, True, 0.66),
+    "USD/INR": ("USDINR=X", 4, True, 84.50),
 }
 
 # Dhan securityId & exchangeSegment defaults (can be extended via dhan_security_map.csv)
@@ -136,7 +142,9 @@ def _resolve_symbol(symbol: str) -> tuple[str, int, bool, float]:
     is_forex = "/" in key or key.endswith("=X")
     if is_forex:
         yf_sym = key if key.endswith("=X") else f"{key.replace('/', '')}=X"
-        return yf_sym, 5, True, 1.10
+        dec = 3 if "JPY" in yf_sym else 5
+        base_px = 150.0 if "JPY" in yf_sym else 1.10
+        return yf_sym, dec, True, base_px
 
     if key.startswith("^"):
         return key, 2, False, 1000.0
