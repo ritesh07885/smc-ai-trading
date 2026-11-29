@@ -1,4 +1,5 @@
 import os
+import io
 import json
 import urllib.request
 import urllib.error
@@ -21,24 +22,222 @@ DATA_PROVIDERS = [
     "Twelve Data / Alpha Vantage",
 ]
 
-BASE_WATCHLIST = [
-    "NIFTY 50",
-    "BANK NIFTY",
-    "RELIANCE",
-    "TMCV",
-    "TMPV",
-    "TCS",
-    "INFY",
-    "HDFCBANK",
-    "ICICIBANK",
-    "SBIN",
-    "IRCTC",
-    "UCOBANK",
+FOREX_WATCHLIST = [
     "EUR/USD",
     "GBP/USD",
     "USD/JPY",
     "AUD/USD",
+    "USD/CAD",
+    "USD/CHF",
+    "NZD/USD",
+    "EUR/GBP",
+    "EUR/JPY",
+    "GBP/JPY",
     "USD/INR",
+    "EUR/INR",
+    "GBP/INR",
+    "JPY/INR",
+]
+
+CORE_NSE_WATCHLIST = [
+    "NIFTY 50",
+    "BANK NIFTY",
+    "FINNIFTY",
+    "MIDCPNIFTY",
+    "SENSEX",
+    "RELIANCE",
+    "TMCV",
+    "TMPV",
+    "TCS",
+    "HDFCBANK",
+    "ICICIBANK",
+    "INFY",
+    "SBIN",
+    "BHARTIARTL",
+    "ITC",
+    "LT",
+    "HINDUNILVR",
+    "BAJFINANCE",
+    "KOTAKBANK",
+    "AXISBANK",
+    "MARUTI",
+    "SUNPHARMA",
+    "TITAN",
+    "ULTRACEMCO",
+    "NTPC",
+    "POWERGRID",
+    "ONGC",
+    "TATASTEEL",
+    "ADANIENT",
+    "ADANIPORTS",
+    "WIPRO",
+    "HCLTECH",
+    "TECHM",
+    "M&M",
+    "BAJAJFINSV",
+    "COALINDIA",
+    "ASIANPAINT",
+    "NESTLEIND",
+    "JSWSTEEL",
+    "GRASIM",
+    "HINDALCO",
+    "DRREDDY",
+    "CIPLA",
+    "APOLLOHOSP",
+    "EICHERMOT",
+    "DIVISLAB",
+    "BPCL",
+    "HEROMOTOCO",
+    "BRITANNIA",
+    "INDUSINDBK",
+    "TATACONSUM",
+    "SBILIFE",
+    "HDFCLIFE",
+    "SHRIRAMFIN",
+    "TRENT",
+    "BEL",
+    "HAL",
+    "VBL",
+    "ZOMATO",
+    "JIOFIN",
+    "IRCTC",
+    "IRFC",
+    "RVNL",
+    "SUZLON",
+    "YESBANK",
+    "IDEA",
+    "UCOBANK",
+    "PNB",
+    "BANKBARODA",
+    "CANBK",
+    "UNIONBANK",
+    "IDFCFIRSTB",
+    "FEDERALBNK",
+    "AUBANK",
+    "BANDHANBNK",
+    "CHOLAFIN",
+    "MUTHOOTFIN",
+    "PFC",
+    "RECLTD",
+    "NHPC",
+    "SJVN",
+    "TATAPOWER",
+    "ADANIPOWER",
+    "ADANIGREEN",
+    "JSWENERGY",
+    "IEX",
+    "CDSL",
+    "BSE",
+    "MCX",
+    "ANGELONE",
+    "DMART",
+    "NAUKRI",
+    "PAYTM",
+    "POLICYBZR",
+    "DELHIVERY",
+    "DIXON",
+    "POLYCAB",
+    "HAVELLS",
+    "VOLTAS",
+    "BLUESTARCO",
+    "CROMPTON",
+    "PIDILITIND",
+    "BERGEPAINT",
+    "DABUR",
+    "MARICO",
+    "GODREJCP",
+    "COLPAL",
+    "MCDOWELL-N",
+    "UBL",
+    "INDHOTEL",
+    "JUBLFOOD",
+    "DEVYANI",
+    "DLF",
+    "GODREJPROP",
+    "OBEROIRLTY",
+    "PRESTIGE",
+    "LODHA",
+    "PHOENIXLTD",
+    "SIEMENS",
+    "ABB",
+    "CUMMINSIND",
+    "BHEL",
+    "CGPOWER",
+    "SUZLON",
+    "INDUSTOWER",
+    "GAIL",
+    "IOC",
+    "HINDPETRO",
+    "PETRONET",
+    "IGL",
+    "MGL",
+    "GUJGASLTD",
+    "LTIM",
+    "PERSISTENT",
+    "COFORGE",
+    "MPHASIS",
+    "KPITTECH",
+    "TATAELXSI",
+    "LTTS",
+    "OFSS",
+    "LUPIN",
+    "AUROPHARMA",
+    "TORNTPHARM",
+    "ALKEM",
+    "BIOCON",
+    "ZYDUSLIFE",
+    "GLENMARK",
+    "LAURUSLABS",
+    "MAXHEALTH",
+    "FORTIS",
+    "ASHOKLEY",
+    "TVSMOTOR",
+    "BAJAJ-AUTO",
+    "BHARATFORG",
+    "MOTHERSON",
+    "SONACOMS",
+    "MRF",
+    "BALKRISIND",
+    "APOLLOTYRE",
+    "EXIDEIND",
+    "AMARAJABAT",
+    "VEDL",
+    "NATIONALUM",
+    "SAIL",
+    "NMDC",
+    "JINDALSTEL",
+    "APLAPOLLO",
+    "PIIND",
+    "UPL",
+    "SRF",
+    "DEEPAKNTR",
+    "TATACHEM",
+    "AARTIIND",
+    "NAVINFLUOR",
+    "FLUOROCHEM",
+    "CHAMBLFERT",
+    "COROMANDEL",
+    "ACC",
+    "AMBUJACEM",
+    "SHREECEM",
+    "DALBHARAT",
+    "JKCEMENT",
+    "RAMCOCEM",
+    "PAGEIND",
+    "ABFRL",
+    "MANYAVAR",
+    "KALYANKJIL",
+    "BATAINDIA",
+    "RELAXO",
+    "TITAGARH",
+    "MAZDOCK",
+    "COCHINSHIP",
+    "GRSE",
+    "BDL",
+    "SOLARINDS",
+    "ASTRAL",
+    "SUPREMEIND",
+    "KEI",
 ]
 
 EXPLICIT_TICKER_MAP = {
@@ -46,6 +245,9 @@ EXPLICIT_TICKER_MAP = {
     "^NSEI": ("^NSEI", 2, False, 25600.0),
     "BANK NIFTY": ("^NSEBANK", 2, False, 55000.0),
     "^NSEBANK": ("^NSEBANK", 2, False, 55000.0),
+    "FINNIFTY": ("NIFTY_FIN_SERVICE.NS", 2, False, 24000.0),
+    "MIDCPNIFTY": ("NIFTY_MID_SELECT.NS", 2, False, 12500.0),
+    "SENSEX": ("^BSESN", 2, False, 84000.0),
     "TMCV": ("TMCV.NS", 2, False, 425.0),
     "TMCV.NS": ("TMCV.NS", 2, False, 425.0),
     "TMPV": ("TMPV.NS", 2, False, 258.0),
@@ -54,10 +256,18 @@ EXPLICIT_TICKER_MAP = {
     "GBP/USD": ("GBPUSD=X", 5, True, 1.27),
     "USD/JPY": ("USDJPY=X", 3, True, 152.0),
     "AUD/USD": ("AUDUSD=X", 5, True, 0.66),
+    "USD/CAD": ("USDCAD=X", 5, True, 1.39),
+    "USD/CHF": ("USDCHF=X", 5, True, 0.88),
+    "NZD/USD": ("NZDUSD=X", 5, True, 0.60),
+    "EUR/GBP": ("EURGBP=X", 5, True, 0.84),
+    "EUR/JPY": ("EURJPY=X", 3, True, 165.0),
+    "GBP/JPY": ("GBPJPY=X", 3, True, 193.0),
     "USD/INR": ("USDINR=X", 4, True, 84.50),
+    "EUR/INR": ("EURINR=X", 4, True, 91.50),
+    "GBP/INR": ("GBPINR=X", 4, True, 107.00),
+    "JPY/INR": ("JPYINR=X", 4, True, 0.56),
 }
 
-# Dhan securityId & exchangeSegment defaults (can be extended via dhan_security_map.csv)
 DHAN_DEFAULT_MAP = {
     "NIFTY 50": ("13", "IDX_I", "INDEX"),
     "^NSEI": ("13", "IDX_I", "INDEX"),
@@ -80,26 +290,96 @@ INTERVAL_MAP = {
     "1h": ("60m", "1mo"),
 }
 
+_CACHED_MASTER_LIST: list[str] | None = None
 
-def _load_extra_symbols() -> list[str]:
-    extras = []
-    csv_path = "nse_stocks.csv"
+
+def _sync_nse_1000_csv(csv_path: str = "nse_stocks.csv", target_count: int = 1200) -> list[str]:
+    """Fetches official NSE equity symbol list once and caches up to 1,200 NSE symbols locally."""
     if os.path.exists(csv_path):
         try:
-            df_csv = pd.read_csv(csv_path)
-            for col in ("symbol", "ticker", "name"):
-                if col in df_csv.columns:
-                    vals = df_csv[col].dropna().astype(str).str.strip().tolist()
-                    extras.extend(vals)
-                    break
+            df_local = pd.read_csv(csv_path)
+            for col in ("symbol", "SYMBOL", "ticker", "name"):
+                if col in df_local.columns:
+                    vals = df_local[col].dropna().astype(str).str.strip().str.upper().tolist()
+                    if len(vals) >= 200:
+                        return vals[:target_count]
         except Exception:
             pass
-    merged = []
-    for item in BASE_WATCHLIST + extras:
-        u = item.strip().upper()
-        if u and u not in merged:
-            merged.append(u)
-    return merged
+
+    nse_url = "https://nsearchives.nseindia.com/content/equities/EQUITY_L.csv"
+    try:
+        req = urllib.request.Request(
+            nse_url,
+            headers={
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+                "Accept": "text/csv,*/*;q=0.9",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            raw_csv = resp.read().decode("utf-8", errors="ignore")
+        df_nse = pd.read_csv(io.StringIO(raw_csv))
+        df_nse.columns = [c.strip().upper() for c in df_nse.columns]
+        if "SYMBOL" in df_nse.columns:
+            if "SERIES" in df_nse.columns:
+                df_nse = df_nse[df_nse["SERIES"].astype(str).str.strip().isin(["EQ", "BE"])]
+            syms = (
+                df_nse["SYMBOL"]
+                .dropna()
+                .astype(str)
+                .str.strip()
+                .str.upper()
+                .drop_duplicates()
+                .head(target_count)
+                .tolist()
+            )
+            if len(syms) >= 200:
+                try:
+                    pd.DataFrame({"symbol": syms}).to_csv(csv_path, index=False)
+                except Exception:
+                    pass
+                return syms
+    except Exception:
+        pass
+
+    return []
+
+
+def get_all_symbols() -> list[str]:
+    """Returns full master list: Core NSE + Forex pairs + 1,000+ NSE stocks."""
+    global _CACHED_MASTER_LIST
+    if _CACHED_MASTER_LIST is not None:
+        return _CACHED_MASTER_LIST
+
+    nse_1000 = _sync_nse_1000_csv("nse_stocks.csv", target_count=1200)
+    combined = CORE_NSE_WATCHLIST + FOREX_WATCHLIST + nse_1000
+
+    seen = set()
+    master = []
+    for item in combined:
+        sym = str(item).strip().upper()
+        if sym and sym not in seen:
+            seen.add(sym)
+            master.append(sym)
+
+    _CACHED_MASTER_LIST = master
+    return master
+
+
+def get_search_suggestions(query: str = "", limit: int = 1500) -> list[str]:
+    """Instant prefix + substring search across 1,000+ NSE stocks & Forex pairs."""
+    pool = get_all_symbols()
+    q = (query or "").strip().upper()
+    if not q:
+        return pool[:limit]
+
+    q_clean = q.replace(".NS", "")
+    starts = [s for s in pool if s.startswith(q_clean)]
+    contains = [s for s in pool if q_clean in s and s not in starts]
+    matched = starts + contains
+
+    if not matched:
+        matched = [q_clean.replace(" ", "")]
+    return matched[:limit]
 
 
 def _load_dhan_map() -> dict[str, tuple[str, str, str]]:
@@ -120,20 +400,6 @@ def _load_dhan_map() -> dict[str, tuple[str, str, str]]:
     return mapping
 
 
-def get_search_suggestions(query: str = "", limit: int = 6) -> list[str]:
-    pool = _load_extra_symbols()
-    q = (query or "").strip().upper()
-    if not q:
-        return pool[:limit]
-    starts = [s for s in pool if s.startswith(q)]
-    contains = [s for s in pool if q in s and s not in starts]
-    matched = starts + contains
-    if not matched:
-        clean_q = q.replace(".NS", "").replace(" ", "")
-        matched = [clean_q]
-    return matched[:limit]
-
-
 def _resolve_symbol(symbol: str) -> tuple[str, int, bool, float]:
     key = (symbol or "NIFTY 50").strip().upper()
     if key in EXPLICIT_TICKER_MAP:
@@ -142,8 +408,8 @@ def _resolve_symbol(symbol: str) -> tuple[str, int, bool, float]:
     is_forex = "/" in key or key.endswith("=X")
     if is_forex:
         yf_sym = key if key.endswith("=X") else f"{key.replace('/', '')}=X"
-        dec = 3 if "JPY" in yf_sym else 5
-        base_px = 150.0 if "JPY" in yf_sym else 1.10
+        dec = 4 if "INR" in yf_sym else (3 if "JPY" in yf_sym else 5)
+        base_px = 84.50 if "INR" in yf_sym else (150.0 if "JPY" in yf_sym else 1.10)
         return yf_sym, dec, True, base_px
 
     if key.startswith("^"):
@@ -345,7 +611,6 @@ def get_market_data(
     cfg = provider_config or {}
     has_key = bool(str(cfg.get("api_key", "")).strip() or str(cfg.get("access_token", "")).strip())
 
-    # 1. Groww (NSE): uses yfinance when no direct Groww API key/endpoint is configured
     if data_provider == "Groww (NSE)":
         key_state = "Key Configured" if has_key else "No Key — Using yfinance"
         if use_live:
@@ -370,7 +635,6 @@ def get_market_data(
             source_label=f"Groww [{key_state}] -> Simulated Fallback",
         )
 
-    # 2. Direct Dhan Live API attempt when Dhan is selected & token is provided
     if data_provider == "Dhan (NSE API)" and use_live:
         dhan_df = fetch_dhan_candles(
             symbol=symbol,
@@ -383,7 +647,6 @@ def get_market_data(
         if dhan_df is not None:
             return dhan_df
 
-    # 3. Other selected broker/API sources (graceful fallback to yfinance / simulated)
     if data_provider != "yfinance (Free / No Key)":
         key_state = "Key Configured" if has_key else "No Key Entered"
         if use_live:
@@ -408,7 +671,6 @@ def get_market_data(
             source_label=f"{data_provider} [{key_state}] -> Simulated Fallback",
         )
 
-    # 4. Default yfinance mode
     if use_live:
         yf_df = _fetch_yfinance(
             yf_sym,
