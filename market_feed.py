@@ -1,4 +1,7 @@
 import os
+import json
+import urllib.request
+import urllib.error
 import numpy as np
 import pandas as pd
 
@@ -47,6 +50,22 @@ EXPLICIT_TICKER_MAP = {
     "GBP/USD": ("GBPUSD=X", 5, True, 1.27),
 }
 
+# Dhan securityId & exchangeSegment defaults (can be extended via dhan_security_map.csv)
+DHAN_DEFAULT_MAP = {
+    "NIFTY 50": ("13", "IDX_I", "INDEX"),
+    "^NSEI": ("13", "IDX_I", "INDEX"),
+    "BANK NIFTY": ("25", "IDX_I", "INDEX"),
+    "^NSEBANK": ("25", "IDX_I", "INDEX"),
+    "RELIANCE": ("2885", "NSE_EQ", "EQUITY"),
+    "TCS": ("11536", "NSE_EQ", "EQUITY"),
+    "INFY": ("1594", "NSE_EQ", "EQUITY"),
+    "HDFCBANK": ("1333", "NSE_EQ", "EQUITY"),
+    "ICICIBANK": ("4963", "NSE_EQ", "EQUITY"),
+    "SBIN": ("3045", "NSE_EQ", "EQUITY"),
+    "IRCTC": ("13611", "NSE_EQ", "EQUITY"),
+    "UCOBANK": ("11502", "NSE_EQ", "EQUITY"),
+}
+
 INTERVAL_MAP = {
     "1m": ("1m", "2d"),
     "5m": ("5m", "5d"),
@@ -74,6 +93,24 @@ def _load_extra_symbols() -> list[str]:
         if u and u not in merged:
             merged.append(u)
     return merged
+
+
+def _load_dhan_map() -> dict[str, tuple[str, str, str]]:
+    mapping = dict(DHAN_DEFAULT_MAP)
+    csv_path = "dhan_security_map.csv"
+    if os.path.exists(csv_path):
+        try:
+            df_m = pd.read_csv(csv_path)
+            for _, row in df_m.iterrows():
+                sym = str(row.get("symbol", "")).strip().upper()
+                sec_id = str(row.get("security_id", "")).strip()
+                seg = str(row.get("exchange_segment", "NSE_EQ")).strip()
+                inst = str(row.get("instrument", "EQUITY")).strip()
+                if sym and sec_id:
+                    mapping[sym] = (sec_id, seg, inst)
+        except Exception:
+            pass
+    return mapping
 
 
 def get_search_suggestions(query: str = "", limit: int = 6) -> list[str]:
@@ -105,6 +142,95 @@ def _resolve_symbol(symbol: str) -> tuple[str, int, bool, float]:
 
     yf_sym = key if key.endswith(".NS") or key.endswith(".BO") else f"{key}.NS"
     return yf_sym, 2, False, 1000.0
+
+
+def fetch_dhan_candles(
+    symbol: str,
+    timeframe: str,
+    bars: int,
+    dec: int,
+    access_token: str,
+    client_id: str = "",
+) -> pd.DataFrame | None:
+    """
+    Fetches intraday candles from Dhan v2 /v2/charts/intraday when securityId is mapped
+    and access_token is provided. Returns None cleanly on missing mapping or API error.
+    """
+    token = (access_token or "").strip()
+    if not token:
+        return None
+
+    clean_key = (symbol or "").strip().upper().replace(".NS", "")
+    dhan_map = _load_dhan_map()
+    if clean_key not in dhan_map:
+        return None
+
+    sec_id, exchange_segment, instrument = dhan_map[clean_key]
+    interval_mins = {"1m": 1, "5m": 5, "15m": 15, "1h": 60}.get(timeframe, 5)
+
+    now_ist = pd.Timestamp.now(tz="Asia/Kolkata")
+    from_dt = (now_ist - pd.Timedelta(days=5)).strftime("%Y-%m-%d %H:%M:%S")
+    to_dt = now_ist.strftime("%Y-%m-%d %H:%M:%S")
+
+    payload = {
+        "securityId": sec_id,
+        "exchangeSegment": exchange_segment,
+        "instrument": instrument,
+        "interval": interval_mins,
+        "fromDate": from_dt,
+        "toDate": to_dt,
+    }
+
+    headers = {
+        "Content-Type": "application/json",
+        "access-token": token,
+    }
+    if (client_id or "").strip():
+        headers["client-id"] = client_id.strip()
+
+    try:
+        req = urllib.request.Request(
+            "https://api.dhan.co/v2/charts/intraday",
+            data=json.dumps(payload).encode("utf-8"),
+            headers=headers,
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            body = json.loads(resp.read().decode("utf-8"))
+
+        opens = body.get("open") or []
+        highs = body.get("high") or []
+        lows = body.get("low") or []
+        closes = body.get("close") or []
+        vols = body.get("volume") or [0] * len(closes)
+        oi_vals = body.get("oi") or [0] * len(closes)
+        ts_vals = body.get("timestamp") or []
+
+        if len(closes) < 15:
+            return None
+
+        df_d = pd.DataFrame(
+            {
+                "timestamp": pd.to_datetime(ts_vals, unit="s", utc=True).tz_convert("Asia/Kolkata").tz_localize(None)
+                if len(ts_vals) == len(closes)
+                else pd.date_range(end=now_ist.tz_localize(None), periods=len(closes), freq=f"{interval_mins}min"),
+                "open": pd.Series(opens, dtype=float).round(dec),
+                "high": pd.Series(highs, dtype=float).round(dec),
+                "low": pd.Series(lows, dtype=float).round(dec),
+                "close": pd.Series(closes, dtype=float).round(dec),
+                "volume": pd.Series(vols, dtype=float),
+                "oi": pd.Series(oi_vals, dtype=int),
+                "decimals": dec,
+                "is_forex": False,
+                "data_source": f"Dhan Live API ({clean_key} | ID:{sec_id})",
+            }
+        ).dropna(subset=["open", "high", "low", "close"])
+
+        if len(df_d) < 15:
+            return None
+        return df_d.tail(bars).reset_index(drop=True)
+    except (urllib.error.URLError, TimeoutError, ValueError, KeyError, Exception):
+        return None
 
 
 def _fallback_df(
@@ -154,7 +280,14 @@ def _fallback_df(
     return pd.DataFrame(rows)
 
 
-def _fetch_yfinance(yf_sym: str, timeframe: str, bars: int, dec: int, is_forex: bool, source_tag: str) -> pd.DataFrame | None:
+def _fetch_yfinance(
+    yf_sym: str,
+    timeframe: str,
+    bars: int,
+    dec: int,
+    is_forex: bool,
+    source_tag: str,
+) -> pd.DataFrame | None:
     if yf is None:
         return None
     interval, period = INTERVAL_MAP.get(timeframe, ("5m", "5d"))
@@ -207,8 +340,20 @@ def get_market_data(
     cfg = provider_config or {}
     has_key = bool(str(cfg.get("api_key", "")).strip() or str(cfg.get("access_token", "")).strip())
 
-    # Future-ready hook: if a broker/API key is provided, tag it clearly and try yfinance/fallback safely
-    # until direct broker REST/WebSocket candle fetcher is wired in.
+    # 1. Direct Dhan Live API attempt when Dhan is selected & token is provided
+    if data_provider == "Dhan (NSE API)" and use_live:
+        dhan_df = fetch_dhan_candles(
+            symbol=symbol,
+            timeframe=timeframe,
+            bars=bars,
+            dec=dec,
+            access_token=str(cfg.get("access_token", "")),
+            client_id=str(cfg.get("client_id", "")),
+        )
+        if dhan_df is not None:
+            return dhan_df
+
+    # 2. Other selected broker/API sources (graceful fallback to yfinance / simulated)
     if data_provider != "yfinance (Free / No Key)":
         key_state = "Key Configured" if has_key else "No Key Entered"
         if use_live:
@@ -233,6 +378,7 @@ def get_market_data(
             source_label=f"{data_provider} [{key_state}] -> Simulated Fallback",
         )
 
+    # 3. Default yfinance mode
     if use_live:
         yf_df = _fetch_yfinance(
             yf_sym,
