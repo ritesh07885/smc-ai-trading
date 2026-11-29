@@ -12,6 +12,7 @@ except Exception:
 
 
 DATA_PROVIDERS = [
+    "Groww (NSE)",
     "yfinance (Free / No Key)",
     "Dhan (NSE API)",
     "Kotak Neo (NSE API)",
@@ -152,10 +153,6 @@ def fetch_dhan_candles(
     access_token: str,
     client_id: str = "",
 ) -> pd.DataFrame | None:
-    """
-    Fetches intraday candles from Dhan v2 /v2/charts/intraday when securityId is mapped
-    and access_token is provided. Returns None cleanly on missing mapping or API error.
-    """
     token = (access_token or "").strip()
     if not token:
         return None
@@ -333,14 +330,39 @@ def get_market_data(
     bars: int = 120,
     seed_offset: int = 0,
     use_live: bool = True,
-    data_provider: str = "yfinance (Free / No Key)",
+    data_provider: str = "Groww (NSE)",
     provider_config: dict | None = None,
 ) -> pd.DataFrame:
     yf_sym, dec, is_forex, base_px = _resolve_symbol(symbol)
     cfg = provider_config or {}
     has_key = bool(str(cfg.get("api_key", "")).strip() or str(cfg.get("access_token", "")).strip())
 
-    # 1. Direct Dhan Live API attempt when Dhan is selected & token is provided
+    # 1. Groww (NSE): uses yfinance when no direct Groww API key/endpoint is configured
+    if data_provider == "Groww (NSE)":
+        key_state = "Key Configured" if has_key else "No Key — Using yfinance"
+        if use_live:
+            yf_df = _fetch_yfinance(
+                yf_sym,
+                timeframe,
+                bars,
+                dec,
+                is_forex,
+                source_tag=f"Groww [{key_state}] -> yfinance ({yf_sym})",
+            )
+            if yf_df is not None:
+                return yf_df
+        return _fallback_df(
+            symbol,
+            timeframe,
+            bars,
+            seed_offset,
+            dec,
+            is_forex,
+            base_px,
+            source_label=f"Groww [{key_state}] -> Simulated Fallback",
+        )
+
+    # 2. Direct Dhan Live API attempt when Dhan is selected & token is provided
     if data_provider == "Dhan (NSE API)" and use_live:
         dhan_df = fetch_dhan_candles(
             symbol=symbol,
@@ -353,7 +375,7 @@ def get_market_data(
         if dhan_df is not None:
             return dhan_df
 
-    # 2. Other selected broker/API sources (graceful fallback to yfinance / simulated)
+    # 3. Other selected broker/API sources (graceful fallback to yfinance / simulated)
     if data_provider != "yfinance (Free / No Key)":
         key_state = "Key Configured" if has_key else "No Key Entered"
         if use_live:
@@ -378,7 +400,7 @@ def get_market_data(
             source_label=f"{data_provider} [{key_state}] -> Simulated Fallback",
         )
 
-    # 3. Default yfinance mode
+    # 4. Default yfinance mode
     if use_live:
         yf_df = _fetch_yfinance(
             yf_sym,
