@@ -17,27 +17,147 @@ def _compute_htf_bias(htf_df: pd.DataFrame | None, fallback_df: pd.DataFrame) ->
     return "Neutral / Range", f"HTF Mixed / Range ({recent_l:.2f}-{recent_h:.2f})"
 
 
-def _session_context(df: pd.DataFrame, is_forex: bool) -> tuple[str, bool]:
+def _ict_killzone_and_session(df: pd.DataFrame, is_forex: bool) -> tuple[str, str, bool]:
+    """
+    Returns (session_label, ict_killzone_label, is_favorable_session) in IST.
+    """
     if "timestamp" not in df.columns or len(df) == 0:
-        return "Session N/A", True
+        return "Session N/A", "Killzone N/A", True
 
     ts = pd.to_datetime(df["timestamp"].iloc[-1])
     hm = int(ts.hour) + int(ts.minute) / 60.0
 
     if not is_forex:
+        # Indian Market (NSE/MCX) active windows & ICT-style time windows
         if 9.25 <= hm <= 11.5:
-            return "Indian Morning Momentum Window (09:15-11:30)", True
+            kz = "Indian Open / Morning Killzone (09:15-11:30 IST)"
+            return "Indian Morning Momentum Window", kz, True
         if 13.5 <= hm <= 15.25:
-            return "Indian Afternoon / Closing Drive (13:30-15:15)", True
-        if 17.0 <= hm <= 23.5:
-            return "Evening / MCX Active Window", True
-        return "Off-Peak / Low-Liquidity Hours", False
+            kz = "Indian Afternoon / Close Killzone (13:30-15:15 IST)"
+            return "Indian Afternoon / Closing Drive", kz, True
+        if 18.5 <= hm <= 22.5:
+            kz = "Evening / NY-Overlap Killzone (18:30-22:30 IST)"
+            return "Evening / MCX Active Window", kz, True
+        return "Off-Peak / Low-Liquidity Hours", "Non-Killzone / Consolidation Window", False
     else:
-        if 13.5 <= hm <= 22.5:
-            return "London / NY Active Liquidity Window", True
-        if 5.5 <= hm < 13.5:
-            return "Asian Session (Watch Range & Liquidity Build)", True
-        return "Late / Rollover Low-Liquidity Window", False
+        # Forex / Gold (IST windows mapped to London / NY Killzones)
+        if 12.5 <= hm <= 16.0:
+            kz = "ICT London Killzone (12:30-16:00 IST)"
+            return "London Active Session", kz, True
+        if 17.5 <= hm <= 21.5:
+            kz = "ICT NY AM Killzone (17:30-21:30 IST)"
+            return "New York AM Session", kz, True
+        if 22.5 <= hm <= 23.99 or 0.0 <= hm <= 1.0:
+            kz = "ICT NY PM / Silver Bullet Late Window"
+            return "New York PM Session", kz, True
+        if 5.5 <= hm < 12.5:
+            kz = "Asian Range Build Window"
+            return "Asian Session", kz, True
+        return "Late / Rollover Low-Liquidity Window", "Dead Zone / Low Liquidity", False
+
+
+def _compute_vwap(df: pd.DataFrame, dec: int) -> tuple[float, str]:
+    typical = (df["high"].astype(float) + df["low"].astype(float) + df["close"].astype(float)) / 3.0
+    vol = df["volume"].astype(float)
+    cum_vol = float(vol.sum())
+    if cum_vol > 0:
+        vwap = float((typical * vol).sum() / cum_vol)
+    else:
+        vwap = float(typical.tail(20).mean())
+
+    last_c = float(df["close"].iloc[-1])
+    if last_c > vwap:
+        pos = "Above VWAP (Bullish Institutional Value)"
+    elif last_c < vwap:
+        pos = "Below VWAP (Bearish Institutional Value)"
+    else:
+        pos = "At VWAP (Equilibrium Value)"
+    return round(vwap, dec), pos
+
+
+def _compute_ndog_nwog(df: pd.DataFrame, dec: int) -> tuple[float | None, float | None, str]:
+    """
+    Estimates New Day Opening Gap (NDOG) and New Week Opening Gap (NWOG)
+    from available timestamps.
+    """
+    if "timestamp" not in df.columns or len(df) < 3:
+        return None, None, "NDOG/NWOG N/A"
+
+    temp = df.copy()
+    temp["ts"] = pd.to_datetime(temp["timestamp"])
+    temp["day"] = temp["ts"].dt.date
+    temp["week"] = temp["ts"].dt.to_period("W")
+
+    ndog = None
+    days = temp["day"].unique()
+    if len(days) >= 2:
+        prev_day_close = float(temp[temp["day"] == days[-2]]["close"].iloc[-1])
+        curr_day_open = float(temp[temp["day"] == days[-1]]["open"].iloc[0])
+        if abs(curr_day_open - prev_day_close) > 1e-9:
+            ndog = round((prev_day_close + curr_day_open) / 2.0, dec)
+
+    nwog = None
+    weeks = temp["week"].unique()
+    if len(weeks) >= 2:
+        prev_wk_close = float(temp[temp["week"] == weeks[-2]]["close"].iloc[-1])
+        curr_wk_open = float(temp[temp["week"] == weeks[-1]]["open"].iloc[0])
+        if abs(curr_wk_open - prev_wk_close) > 1e-9:
+            nwog = round((prev_wk_close + curr_wk_open) / 2.0, dec)
+
+    parts = []
+    if ndog is not None:
+        parts.append(f"NDOG Mid {ndog:.{dec}f}")
+    if nwog is not None:
+        parts.append(f"NWOG Mid {nwog:.{dec}f}")
+    summary = " | ".join(parts) if parts else "No Open Gap in Loaded Window"
+    return ndog, nwog, summary
+
+
+def _detect_amd_phase(
+    df: pd.DataFrame,
+    sweep_dir: str,
+    displacement: bool,
+    effective_bias: str,
+) -> tuple[str, str]:
+    """
+    Power of Three (AMD): Accumulation -> Manipulation (Judas Swing) -> Distribution.
+    """
+    n = len(df)
+    if n < 12:
+        return "Accumulation", "Early range building; wait for sweep & expansion."
+
+    early_high = float(df["high"].iloc[-12:-4].max())
+    early_low = float(df["low"].iloc[-12:-4].min())
+    early_span = max(early_high - early_low, 1e-9)
+    avg_span = max(float((df["high"] - df["low"]).tail(20).mean()), 1e-9)
+
+    is_tight_box = early_span <= 2.4 * avg_span
+
+    if sweep_dir != "none" and not displacement:
+        return (
+            "Manipulation (Judas Swing)",
+            f"Fake/sweep move ({sweep_dir}) detected; watch for displacement & distribution.",
+        )
+
+    if displacement and (
+        (effective_bias == "Bullish" and sweep_dir in ("bullish", "none"))
+        or (effective_bias == "Bearish" and sweep_dir in ("bearish", "none"))
+    ):
+        return (
+            "Distribution (Expansion)",
+            f"Expansion active in {effective_bias} direction; target opposing liquidity.",
+        )
+
+    if is_tight_box:
+        return (
+            "Accumulation (Range Build)",
+            "Price compressing/accumulating; expect manipulation sweep before real trend.",
+        )
+
+    return (
+        "Transition / Re-Accumulation",
+        "Price shifting between ranges; wait for clean sweep + displacement.",
+    )
 
 
 def analyze_smc(
@@ -113,8 +233,10 @@ def analyze_smc(
         structure = "Internal Range / Consolidation"
         ltf_bias = "Bullish" if last_close >= data["close"].iloc[-15:].mean() else "Bearish"
 
-    # 5. Multi-Timeframe (MTF) Bias
+    # 5. Multi-Timeframe (MTF) Bias, VWAP & NDOG/NWOG
     htf_bias, htf_detail = _compute_htf_bias(htf_df, data)
+    vwap_val, vwap_pos = _compute_vwap(data, dec)
+    ndog_mid, nwog_mid, gap_summary = _compute_ndog_nwog(data, dec)
 
     # 6. Liquidity Sweep + Displacement + Candle Rejection
     body = (data["close"] - data["open"]).abs()
@@ -183,7 +305,7 @@ def analyze_smc(
         else "N/A"
     )
 
-    # 9. Volume, OI / Forex & Session Context
+    # 9. Volume, OI / Forex, Session & ICT Killzone
     avg_vol = float(data["volume"].iloc[-20:].mean())
     last_vol = float(data["volume"].iloc[-1])
     vol_ratio = round(last_vol / max(avg_vol, 1), 2)
@@ -201,7 +323,7 @@ def analyze_smc(
         else:
             oi_signal = "Long Unwinding (Price Down + OI Down)"
 
-    session_name, session_ok = _session_context(data, is_forex)
+    session_name, ict_killzone, session_ok = _ict_killzone_and_session(data, is_forex)
 
     # 10. ATR & Confluence Score (0-100)
     tr = pd.concat(
@@ -215,10 +337,11 @@ def analyze_smc(
     atr = float(tr.iloc[-14:].mean())
 
     effective_bias = htf_bias if htf_bias in ("Bullish", "Bearish") else ltf_bias
+    amd_phase, amd_detail = _detect_amd_phase(data, sweep_dir, displacement, effective_bias)
 
     score = 25
     if htf_bias == ltf_bias and htf_bias in ("Bullish", "Bearish"):
-        score += 20
+        score += 15
     if "BOS" in structure or "CHoCH" in structure:
         score += 15
     if sweep_dir != "none":
@@ -227,7 +350,11 @@ def analyze_smc(
         score += 10
     if vol_ratio >= 1.2:
         score += 10
-    if (effective_bias == "Bullish" and "Discount" in zone_pos) or (effective_bias == "Bearish" and "Premium" in zone_pos):
+    if session_ok:
+        score += 5
+    if (effective_bias == "Bullish" and (last_close >= vwap_val or "Discount" in zone_pos)) or (
+        effective_bias == "Bearish" and (last_close <= vwap_val or "Premium" in zone_pos)
+    ):
         score += 5
     confluence_score = min(score, 100)
 
@@ -246,12 +373,12 @@ def analyze_smc(
     bullish_trigger = (
         (sweep_dir == "bullish" and bullish_rejection)
         or (effective_bias == "Bullish" and in_bull_zone and bullish_rejection and (displacement or vol_ratio >= 1.2))
-        or (structure in ("Bullish BOS", "Bullish CHoCH") and displacement and vol_ratio >= 1.3 and "Discount" in zone_pos)
+        or (structure in ("Bullish BOS", "Bullish CHoCH") and displacement and vol_ratio >= 1.3 and last_close >= vwap_val)
     )
     bearish_trigger = (
         (sweep_dir == "bearish" and bearish_rejection)
         or (effective_bias == "Bearish" and in_bear_zone and bearish_rejection and (displacement or vol_ratio >= 1.2))
-        or (structure in ("Bearish BOS", "Bearish CHoCH") and displacement and vol_ratio >= 1.3 and "Premium" in zone_pos)
+        or (structure in ("Bearish BOS", "Bearish CHoCH") and displacement and vol_ratio >= 1.3 and last_close <= vwap_val)
     )
 
     if bullish_trigger:
@@ -263,11 +390,12 @@ def analyze_smc(
         stop_loss = round(min(sl_anchor, last_low) - 0.5 * atr, dec)
         target_1 = round(recent_sh, dec)
         target_2 = round(max(recent_sh + 1.5 * atr, entry + 2.0 * max(entry - stop_loss, atr * 0.5)), dec)
+        liquidity_magnet = f"Buy-Side Liquidity @ {target_1:.{dec}f} -> Extension {target_2:.{dec}f}"
         next_action = (
-            f"1. **KAB BUY KAREIN:** MTF Bias `{effective_bias}` ({htf_detail}) + `{structure}` aur `{sweep_status}` mil rahe hain (Confluence `{confluence_score}/100`). Bullish candle close confirm hone par `~{entry:.{dec}f}` ke aas-paas BUY plan karein.\n"
+            f"1. **KAB BUY KAREIN:** MTF Bias `{effective_bias}` ({htf_detail}) + `{structure}` + AMD `{amd_phase}` + `{vwap_pos}` aur `{sweep_status}` mil rahe hain (Confluence `{confluence_score}/100`). Bullish candle close confirm hone par `~{entry:.{dec}f}` ke aas-paas BUY plan karein.\n"
             f"2. **STOP-LOSS & INVALIDATION:** SL `{stop_loss:.{dec}f}` rakhein. Agar price `{stop_loss:.{dec}f}` ke neeche close kare toh buy setup invalid hai.\n"
-            f"3. **TARGETS & PROFIT BOOKING:** Target 1 `{target_1:.{dec}f}` (partial book + SL breakeven) | Target 2 `{target_2:.{dec}f}`.\n"
-            f"4. **FILTER CHECK:** Session `{session_name}` | Vol `{vol_ratio}x` | `{oi_signal}`."
+            f"3. **LIQUIDITY MAGNET & TARGETS:** Next draw `{liquidity_magnet}` | `{gap_summary}`. Target 1 `{target_1:.{dec}f}` (partial book + SL breakeven) | Target 2 `{target_2:.{dec}f}`.\n"
+            f"4. **ICT TIME & FILTER:** `{ict_killzone}` | Vol `{vol_ratio}x` | `{oi_signal}`."
         )
     elif bearish_trigger:
         action_call = "SELL SETUP READY (CONFIRM REJECTION CLOSE)"
@@ -278,11 +406,12 @@ def analyze_smc(
         stop_loss = round(max(sl_anchor, last_high) + 0.5 * atr, dec)
         target_1 = round(recent_sl, dec)
         target_2 = round(min(recent_sl - 1.5 * atr, entry - 2.0 * max(stop_loss - entry, atr * 0.5)), dec)
+        liquidity_magnet = f"Sell-Side Liquidity @ {target_1:.{dec}f} -> Extension {target_2:.{dec}f}"
         next_action = (
-            f"1. **KAB SELL KAREIN:** MTF Bias `{effective_bias}` ({htf_detail}) + `{structure}` aur `{sweep_status}` mil rahe hain (Confluence `{confluence_score}/100`). Bearish rejection candle close confirm hone par `~{entry:.{dec}f}` ke aas-paas SELL plan karein.\n"
+            f"1. **KAB SELL KAREIN:** MTF Bias `{effective_bias}` ({htf_detail}) + `{structure}` + AMD `{amd_phase}` + `{vwap_pos}` aur `{sweep_status}` mil rahe hain (Confluence `{confluence_score}/100`). Bearish rejection candle close confirm hone par `~{entry:.{dec}f}` ke aas-paas SELL plan karein.\n"
             f"2. **STOP-LOSS & INVALIDATION:** SL `{stop_loss:.{dec}f}` rakhein. Agar price `{stop_loss:.{dec}f}` ke upar close kare toh sell setup invalid hai.\n"
-            f"3. **TARGETS & PROFIT BOOKING:** Target 1 `{target_1:.{dec}f}` (partial book + SL breakeven) | Target 2 `{target_2:.{dec}f}`.\n"
-            f"4. **FILTER CHECK:** Session `{session_name}` | Vol `{vol_ratio}x` | `{oi_signal}`."
+            f"3. **LIQUIDITY MAGNET & TARGETS:** Next draw `{liquidity_magnet}` | `{gap_summary}`. Target 1 `{target_1:.{dec}f}` (partial book + SL breakeven) | Target 2 `{target_2:.{dec}f}`.\n"
+            f"4. **ICT TIME & FILTER:** `{ict_killzone}` | Vol `{vol_ratio}x` | `{oi_signal}`."
         )
     elif effective_bias == "Bullish":
         action_call = "WAIT FOR BUY RETEST IN DISCOUNT / OB / OTE"
@@ -293,11 +422,12 @@ def analyze_smc(
         stop_loss = round((active_bull_ob["low"] if active_bull_ob else bull_ote_low) - 0.5 * atr, dec)
         target_1 = round(recent_sh, dec)
         target_2 = round(recent_sh + 1.2 * atr, dec)
+        liquidity_magnet = f"Upside Draw -> {target_1:.{dec}f} (VWAP {vwap_val:.{dec}f})"
         next_action = (
-            f"1. **ABHI BUY YA SELL MAT KAREIN:** MTF Bias `{effective_bias}` hai (Confluence `{confluence_score}/100`), lekin abhi live trigger poora nahi hua.\n"
+            f"1. **ABHI BUY YA SELL MAT KAREIN:** MTF Bias `{effective_bias}` hai (Confluence `{confluence_score}/100`, AMD `{amd_phase}`, `{vwap_pos}`), lekin abhi live trigger poora nahi hua.\n"
             f"2. **KAB BUY KAREIN:** Price ko `{zone_pos}` mein Bullish OB (`{bull_ob_str}`) ya OTE (`{bull_ote_low:.{dec}f}-{bull_ote_high:.{dec}f}`) tak aane dein aur bullish rejection + volume (`>=1.2x`) ke baad entry lein.\n"
             f"3. **KAB SELL NA KAREIN:** Counter-trend sell sirf tab dekhein jab clear Buy-Side sweep + strong bearish displacement + reversal structure bane.\n"
-            f"4. **PLAN LEVELS:** Entry `~{entry:.{dec}f}` | SL `{stop_loss:.{dec}f}` | T1 `{target_1:.{dec}f}` | T2 `{target_2:.{dec}f}`."
+            f"4. **PLAN LEVELS:** Entry `~{entry:.{dec}f}` | SL `{stop_loss:.{dec}f}` | T1 `{target_1:.{dec}f}` | T2 `{target_2:.{dec}f}` (`{ict_killzone}`)."
         )
     elif effective_bias == "Bearish":
         action_call = "WAIT FOR SELL PULLBACK IN PREMIUM / OB / OTE"
@@ -308,11 +438,12 @@ def analyze_smc(
         stop_loss = round((active_bear_ob["high"] if active_bear_ob else bear_ote_high) + 0.5 * atr, dec)
         target_1 = round(recent_sl, dec)
         target_2 = round(recent_sl - 1.2 * atr, dec)
+        liquidity_magnet = f"Downside Draw -> {target_1:.{dec}f} (VWAP {vwap_val:.{dec}f})"
         next_action = (
-            f"1. **ABHI BUY YA SELL MAT KAREIN:** MTF Bias `{effective_bias}` hai (Confluence `{confluence_score}/100`), lekin abhi live sell trigger poora nahi hua.\n"
+            f"1. **ABHI BUY YA SELL MAT KAREIN:** MTF Bias `{effective_bias}` hai (Confluence `{confluence_score}/100`, AMD `{amd_phase}`, `{vwap_pos}`), lekin abhi live sell trigger poora nahi hua.\n"
             f"2. **KAB SELL KAREIN:** Price ko `{zone_pos}` mein Bearish OB (`{bear_ob_str}`) ya OTE (`{bear_ote_low:.{dec}f}-{bear_ote_high:.{dec}f}`) tak pull back karne dein aur bearish rejection + `{oi_signal}` ke baad short plan karein.\n"
             f"3. **KAB BUY NA KAREIN:** Counter-trend buy sirf tab dekhein jab clear Sell-Side sweep + strong bullish displacement + reversal structure bane.\n"
-            f"4. **PLAN LEVELS:** Entry `~{entry:.{dec}f}` | SL `{stop_loss:.{dec}f}` | T1 `{target_1:.{dec}f}` | T2 `{target_2:.{dec}f}`."
+            f"4. **PLAN LEVELS:** Entry `~{entry:.{dec}f}` | SL `{stop_loss:.{dec}f}` | T1 `{target_1:.{dec}f}` | T2 `{target_2:.{dec}f}` (`{ict_killzone}`)."
         )
     else:
         action_call = "NO TRADE — RANGE / CHOP GUARD ACTIVE"
@@ -322,26 +453,36 @@ def analyze_smc(
         stop_loss = round(last_close - atr, dec)
         target_1 = round(recent_sh, dec)
         target_2 = round(recent_sl, dec)
+        liquidity_magnet = f"Range Magnet: {recent_sh:.{dec}f} (High) / {recent_sl:.{dec}f} (Low)"
         next_action = (
-            f"1. **ABHI KOI TRADE MAT LEIN:** Market `{structure}` / `{htf_detail}` mein hai (Confluence `{confluence_score}/100`). Choppy range mein buy/sell karne se SL hit hone ka risk zyada rehta hai.\n"
+            f"1. **ABHI KOI TRADE MAT LEIN:** Market `{structure}` / `{htf_detail}` mein hai (Confluence `{confluence_score}/100`, AMD `{amd_phase}`). Choppy range mein buy/sell karne se SL hit hone ka risk zyada rehta hai.\n"
             f"2. **KAB BUY KAREIN:** Jab `{recent_sl:.{dec}f}` / EQL ka sweep ho ya clear Bullish BOS/CHoCH + displacement (`>=1.35x`) + volume surge (`>=1.2x`) mile.\n"
-            f"3. **KAB SELL KAREIN:** Jab `{recent_sh:.{dec}f}` / EQH ka sweep ho ya clear Bearish BOS/CHoCH + displacement (`>=1.35x`) + volume surge (`>=1.2x`) mile."
+            f"3. **KAB SELL KAREIN:** Jab `{recent_sh:.{dec}f}` / EQH ka sweep ho ya clear Bearish BOS/CHoCH + displacement (`>=1.35x`) + volume surge (`>=1.2x`) mile (`{ict_killzone}`)."
         )
 
     risk_dist = max(abs(entry - stop_loss), 1e-9)
     rr_t1 = round(abs(target_1 - entry) / risk_dist, 2)
     rr_t2 = round(abs(target_2 - entry) / risk_dist, 2)
 
+    win_prob = round(min(75.0, max(35.0, 32.0 + 0.38 * confluence_score)), 1)
+    p_win = win_prob / 100.0
+    ev_r = round((p_win * rr_t1) - ((1.0 - p_win) * 1.0), 2)
+    conviction_tag = "HIGH" if (win_prob >= 62 and ev_r > 0.25) else ("MEDIUM" if win_prob >= 50 else "LOW / CAUTION")
+
     concepts_used = {
         "MTF Trend Alignment": f"HTF: {htf_bias} ({htf_detail}) | LTF: {ltf_bias}",
-        "Market Structure": f"{structure} | Action: {action_call}",
+        "ICT Killzone & Session": f"{ict_killzone} | {session_name}",
+        "ICT Power of 3 (AMD)": f"{amd_phase} — {amd_detail}",
+        "NDOG / NWOG Gap Context": gap_summary,
+        "VWAP & Value Context": f"VWAP {vwap_val:.{dec}f} — {vwap_pos}",
+        "Market Structure & Magnet": f"{structure} | Draw: {liquidity_magnet}",
         "Swing & EQH/EQL Pools": f"SH {recent_sh:.{dec}f} / SL {recent_sl:.{dec}f} | {liq_pools_str}",
         "Premium/Discount & OTE": f"{zone_pos} (Eq {equilibrium:.{dec}f}) | Bull OTE {bull_ote_low:.{dec}f}-{bull_ote_high:.{dec}f} | Bear OTE {bear_ote_low:.{dec}f}-{bear_ote_high:.{dec}f}",
         "Liquidity Sweep & Disp.": f"{sweep_status} | Displacement: {'Yes' if displacement else 'No'}",
         "Order & Breaker Blocks": f"Bull OB {active_bull_ob} | Bear OB {active_bear_ob} | Bull Brk {bullish_breaker} | Bear Brk {bearish_breaker}",
         "Fair Value Gaps (50% Mid)": f"Bull FVG {active_bull_fvg} | Bear FVG {active_bear_fvg}",
-        "Session, Vol, OI & ATR": f"{session_name} ({'Active' if session_ok else 'Caution'}) | Vol {vol_ratio}x | {oi_signal} | ATR {atr:.{dec}f}",
-        "Confluence & R:R": f"Score: {confluence_score}/100 | R:R T1 = 1:{rr_t1} | R:R T2 = 1:{rr_t2}",
+        "Session, Vol, OI & ATR": f"Vol {vol_ratio}x | {oi_signal} | ATR {atr:.{dec}f}",
+        "Prob., EV & R:R": f"Win-Est {win_prob}% ({conviction_tag}) | EV {ev_r:+.2f}R | R:R T1 1:{rr_t1}",
     }
 
     return {
@@ -349,11 +490,20 @@ def analyze_smc(
         "timeframe": timeframe,
         "decimals": dec,
         "last_close": round(last_close, dec),
+        "vwap": vwap_val,
+        "vwap_pos": vwap_pos,
+        "ndog_mid": ndog_mid,
+        "nwog_mid": nwog_mid,
+        "gap_summary": gap_summary,
+        "ict_killzone": ict_killzone,
+        "amd_phase": amd_phase,
+        "amd_detail": amd_detail,
         "htf_bias": htf_bias,
         "htf_detail": htf_detail,
         "ltf_bias": ltf_bias,
         "effective_bias": effective_bias,
         "structure": structure,
+        "liquidity_magnet": liquidity_magnet,
         "zone_pos": zone_pos,
         "equilibrium": round(equilibrium, dec),
         "bull_ote": (bull_ote_low, bull_ote_high),
@@ -375,6 +525,9 @@ def analyze_smc(
         "oi_signal": oi_signal,
         "atr": round(atr, dec),
         "confluence_score": confluence_score,
+        "win_prob": win_prob,
+        "ev_r": ev_r,
+        "conviction_tag": conviction_tag,
         "rr_t1": rr_t1,
         "rr_t2": rr_t2,
         "action_call": action_call,
