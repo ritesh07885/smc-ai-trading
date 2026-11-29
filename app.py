@@ -5,6 +5,8 @@ import plotly.graph_objects as go
 
 from market_feed import (
     DATA_PROVIDERS,
+    FOREX_WATCHLIST,
+    get_all_symbols,
     get_market_data,
     get_search_suggestions,
 )
@@ -67,7 +69,6 @@ def compute_vpvr(df: pd.DataFrame, bins: int = 24, dec: int = 2) -> dict:
     centers = 0.5 * (edges[:-1] + edges[1:])
     bin_vols = np.zeros(bins, dtype=float)
 
-    # Distribute each candle's volume across overlapped price bins (typical price weighted)
     typical = (highs + lows + closes) / 3.0
     idx = np.clip(np.digitize(typical, edges) - 1, 0, bins - 1)
     for b_i, v in zip(idx, vols):
@@ -76,7 +77,6 @@ def compute_vpvr(df: pd.DataFrame, bins: int = 24, dec: int = 2) -> dict:
     poc_idx = int(np.argmax(bin_vols))
     poc_price = round(float(centers[poc_idx]), dec)
 
-    # 70% Value Area expansion outward from POC
     total_vol = float(np.sum(bin_vols))
     target_vol = 0.70 * total_vol
     acc_vol = float(bin_vols[poc_idx])
@@ -137,31 +137,52 @@ if "active_bundle" not in st.session_state:
     )
 
 with st.sidebar:
-    st.header("Stock / Pair Search")
-    search_q = st.text_input(
-        "Stock ya Pair Search Karein",
-        value="",
-        placeholder="Jaise: RELIANCE, TMCV, TMPV, TCS...",
-    )
-    suggestions = get_search_suggestions(search_q, limit=6)
+    st.header("NSE (1,000+ Stocks) & Forex Search")
 
+    market_filter = st.radio(
+        "Segment Filter",
+        ["All (NSE + Forex)", "NSE Stocks Only", "Forex Pairs Only"],
+        horizontal=True,
+    )
+
+    search_q = st.text_input(
+        "Stock ya Forex Pair Search Karein",
+        value="",
+        placeholder="Type karein: TATA, RELI, HDFC, EUR/USD, INR...",
+    )
+
+    raw_suggestions = get_search_suggestions(search_q, limit=1500)
+    if market_filter == "Forex Pairs Only":
+        suggestions = [s for s in raw_suggestions if s in FOREX_WATCHLIST or "/" in s]
+        if not suggestions:
+            suggestions = FOREX_WATCHLIST
+    elif market_filter == "NSE Stocks Only":
+        suggestions = [s for s in raw_suggestions if s not in FOREX_WATCHLIST and "/" not in s]
+        if not suggestions:
+            suggestions = ["NIFTY 50"]
+    else:
+        suggestions = raw_suggestions
+
+    total_loaded = len(get_all_symbols())
     if search_q.strip():
-        symbol = st.selectbox("Matching Suggestions:", suggestions, index=0)
+        st.caption(f"Matching Suggestions ({len(suggestions)} mile / {total_loaded} total):")
+        symbol = st.selectbox("Select Matching Symbol:", suggestions, index=0)
         st.session_state.selected_symbol = symbol
     else:
+        st.caption(f"Master List Loaded: {total_loaded} Symbols (NSE + Forex)")
         default_idx = (
             suggestions.index(st.session_state.selected_symbol)
             if st.session_state.selected_symbol in suggestions
             else 0
         )
-        symbol = st.selectbox("Suggestions / Watchlist:", suggestions, index=default_idx)
+        symbol = st.selectbox("Full Watchlist (NSE + Forex):", suggestions, index=default_idx)
         st.session_state.selected_symbol = symbol
 
-    st.caption("Quick Suggestions:")
+    st.caption("Top Suggestions (Click to Select):")
     chip_cols = st.columns(3)
     for idx, s_item in enumerate(suggestions[:6]):
         with chip_cols[idx % 3]:
-            if st.button(s_item, key=f"sugg_btn_{s_item}", use_container_width=True):
+            if st.button(s_item, key=f"sugg_btn_{idx}_{s_item}", use_container_width=True):
                 st.session_state.selected_symbol = s_item
                 st.rerun()
 
@@ -172,7 +193,7 @@ with st.sidebar:
     provider_config = {"provider": data_provider, "api_key": "", "access_token": "", "client_id": ""}
     if data_provider == "Groww (NSE)":
         provider_config["api_key"] = st.text_input("Groww API Key / Token (Optional)", type="password")
-        st.caption("Groww key na ho toh bhi yfinance ke zariye NSE data load hota rahega.")
+        st.caption("Groww key na ho toh bhi yfinance ke zariye NSE/Forex data load hota rahega.")
     elif data_provider == "Dhan (NSE API)":
         provider_config["client_id"] = st.text_input("Dhan Client ID (Optional)", type="password")
         provider_config["access_token"] = st.text_input("Dhan Access Token / API Key", type="password")
@@ -349,9 +370,7 @@ def live_dashboard_fragment():
             ]
         )
 
-        # VPVR Horizontal Histogram on secondary top x-axis (right-aligned) + POC/VAH/VAL lines
         if show_vpvr and vpvr["levels"]:
-            max_v = max(vpvr["vols"]) if max(vpvr["vols"]) > 0 else 1.0
             fig.add_trace(
                 go.Bar(
                     x=vpvr["vols"],
@@ -485,7 +504,7 @@ def live_dashboard_fragment():
             xaxis2=dict(
                 overlaying="x",
                 side="top",
-                range=[max_vpvr_vol * 4.2, 0],  # Right-aligned compact volume profile bars
+                range=[max_vpvr_vol * 4.2, 0],
                 showgrid=False,
                 showticklabels=False,
                 zeroline=False,
